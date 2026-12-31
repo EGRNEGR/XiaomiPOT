@@ -20,7 +20,13 @@ import {
   isVacuumActive,
 } from './devices/vacuum.js';
 import {
+  formatAquariumScheduleBrief,
+  formatAquariumSlotAction,
+} from './aquarium_scheduler.js';
+import {
   AQUARIUM_FILTER_WARN_PCT,
+  FLOW_SPEED_MAP,
+  LIGHT_MODE_MAP,
   PUMP_FAULT_STATUSES,
 } from './devices/aquarium.js';
 
@@ -743,16 +749,20 @@ export function buildVacuumSettingsView(snap) {
   return { text: lines.join('\n'), reply_markup: { inline_keyboard: keyboard } };
 }
 
-export function buildAquariumDashboardView(snap) {
+export function buildAquariumDashboardView(snap, aqSchedConfig = null, nowMs = Date.now()) {
   const statusLine = buildAquariumStatusLine(snap);
   const lines = [statusLine];
 
   if (snap && snap.online) {
-    lines.push(`Помпа: ${snap.waterPump ? 'вкл' : 'выкл'} (${snap.pumpFluxLabel}, ${snap.waterPumpStatusLabel.toLowerCase()})`);
+    const lightDesc = snap.lightOn ? `${snap.lightModeLabel} ${snap.lightBrightness}%` : 'выкл';
+    lines.push(`Помпа: ${snap.waterPump ? 'вкл' : 'выкл'} (${snap.pumpFluxLabel}, ${snap.waterPumpStatusLabel.toLowerCase()}), свет: ${lightDesc}`);
     lines.push(`Фильтр: ${snap.filterPct}% (${snap.filterHours} ч), кормлений сегодня: ${snap.todayFeededNum}`);
     if (snap.exceptionTrigger > 0) {
       lines.push(`⚠️ Предупреждение Mi Home (код ${snap.exceptionTrigger})`);
     }
+  }
+  if (aqSchedConfig) {
+    lines.push(formatAquariumScheduleBrief(aqSchedConfig, nowMs));
   }
 
   const lightBtn = snap && snap.online && snap.lightOn ? '💡 Свет: выкл' : '💡 Свет: вкл';
@@ -767,18 +777,55 @@ export function buildAquariumDashboardView(snap) {
     ],
     [
       { text: lightBtn, callback_data: 'aq:light' },
-      { text: '🎨 Режим света', callback_data: 'aq:lmode' },
+      { text: '🎨 Свет и яркость', callback_data: 'aq:lm' },
     ],
     [
       { text: pumpBtn, callback_data: 'aq:pump' },
       { text: fluxBtn, callback_data: 'aq:flux' },
     ],
     [
-      { text: '🔄 Обновить', callback_data: 'aq:ref' },
+      { text: '⏰ Расписание', callback_data: 'aq:sch' },
       { text: '⚙️ Настройки', callback_data: 'aq:set' },
+      { text: '🔄', callback_data: 'aq:ref' },
     ],
   ];
 
+  return { text: lines.join('\n'), reply_markup: { inline_keyboard: keyboard } };
+}
+
+export function buildAquariumLightView(snap) {
+  const known = snap && snap.online;
+  const lightLabel = known ? (snap.lightOn ? `вкл (${snap.lightModeLabel}, ${snap.lightBrightness}%)` : 'выкл') : '—';
+  const flowLabel = known ? (FLOW_SPEED_MAP[snap.flowSpeed] || 'Средняя') : '—';
+  const lines = [
+    '🎨 Свет и яркость аквариума',
+    `Сейчас: ${lightLabel}`,
+    `Скорость перелива: ${flowLabel}`,
+  ];
+  const brBtn = (pct) => ({
+    text: known && snap.lightBrightness === pct ? `• ${pct}%` : `${pct}%`,
+    callback_data: `aq:br:${pct}`,
+  });
+  const mdBtn = (code, label) => ({
+    text: known && snap.lightMode === code ? `• ${label}` : label,
+    callback_data: `aq:md:${code}`,
+  });
+  const fsBtn = (code, label) => ({
+    text: known && snap.flowSpeed === code ? `• ${label}` : label,
+    callback_data: `aq:fs:${code}`,
+  });
+  const keyboard = [
+    [brBtn(10), brBtn(25), brBtn(50), brBtn(75), brBtn(100)],
+    [mdBtn(0, '☀️ Дневной'), mdBtn(1, '🌊 Поток'), mdBtn(7, '🌙 Ночник')],
+    [mdBtn(3, 'Цвет 1'), mdBtn(4, 'Цвет 2'), mdBtn(5, 'Цвет 3')],
+    [mdBtn(6, 'Цвет 4'), mdBtn(8, 'Цвет 5'), mdBtn(9, 'Цвет 6')],
+    [fsBtn(0, 'Медленно'), fsBtn(1, 'Средне'), fsBtn(2, 'Быстро')],
+    [
+      { text: known && snap.lightOn ? '💡 Выключить' : '💡 Включить', callback_data: 'aq:lmtog' },
+      { text: '⌨️ Своя яркость', callback_data: 'aq:brcust' },
+    ],
+    [{ text: '← Назад', callback_data: 'dash:home' }],
+  ];
   return { text: lines.join('\n'), reply_markup: { inline_keyboard: keyboard } };
 }
 
@@ -792,14 +839,14 @@ export function buildAquariumSettingsView(snap) {
       : 'Данные подтянутся после обновления статуса.',
   ];
   if (known) {
-    lines.push(`Порог t°: ${snap.tempWarnMin}–${snap.tempWarnMax} °C (${on(snap.tempWarnSwitch)})`);
+    lines.push(`Питание: ${on(snap.on)}, порог t°: ${snap.tempWarnMin}–${snap.tempWarnMax} °C (${on(snap.tempWarnSwitch)})`);
   }
   const keyboard = [
     [
-      { text: '25%', callback_data: 'aq:br:25' },
-      { text: '50%', callback_data: 'aq:br:50' },
-      { text: '75%', callback_data: 'aq:br:75' },
-      { text: '100%', callback_data: 'aq:br:100' },
+      { text: 'min −1°', callback_data: 'aq:tmin:-1' },
+      { text: 'min +1°', callback_data: 'aq:tmin:+1' },
+      { text: 'max −1°', callback_data: 'aq:tmax:-1' },
+      { text: 'max +1°', callback_data: 'aq:tmax:+1' },
     ],
     [
       { text: `🔔 Звук: ${known ? on(snap.alarm) : '—'}`, callback_data: 'aq:tog:alarm' },
@@ -814,7 +861,11 @@ export function buildAquariumSettingsView(snap) {
       { text: `🌡 Алерты t°: ${known ? on(snap.tempWarnSwitch) : '—'}`, callback_data: 'aq:tog:tempWarnSwitch' },
     ],
     [
+      { text: known && !snap.on ? '🔌 Включить питание' : '🔌 Выключить питание', callback_data: 'aq:pwr' },
       { text: '↺ Сброс фильтра', callback_data: 'aq:rstf' },
+    ],
+    [
+      { text: '⏰ Расписание', callback_data: 'aq:sch' },
       { text: '📱 Мои устройства', callback_data: 'dev:menu' },
     ],
     [
@@ -822,6 +873,109 @@ export function buildAquariumSettingsView(snap) {
       { text: '← Назад', callback_data: 'dash:home' },
     ],
   ];
+  return { text: lines.join('\n'), reply_markup: { inline_keyboard: keyboard } };
+}
+
+export function buildAquariumScheduleListView(aqSchedConfig, nowMs = Date.now()) {
+  const slots = [...(aqSchedConfig?.slots || [])].sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const lines = [
+    '⏰ Расписание аквариума (UTC+3)',
+    formatAquariumScheduleBrief(aqSchedConfig, nowMs),
+    'Ручные правки света или помпы сохраняются до следующего срабатывания по расписанию.',
+  ];
+
+  const keyboard = [];
+  if (slots.length === 0) {
+    lines.push('', 'Правил пока нет.');
+  } else {
+    lines.push('');
+    for (const s of slots) {
+      const icon = s.enabled ? '✅' : '⚪';
+      const action = formatAquariumSlotAction(s);
+      const days = formatDaysShort(s.days);
+      lines.push(`${icon} ${s.time} — ${action} (${days})`);
+      keyboard.push([
+        { text: `${s.time} ${action}`, callback_data: `aq:se:${s.id}` },
+        { text: s.enabled ? 'Вкл' : 'Выкл', callback_data: `aq:st:${s.id}` },
+      ]);
+    }
+  }
+
+  keyboard.push([
+    { text: '➕ Свет', callback_data: 'aq:sa:light' },
+    { text: '➕ Помпа', callback_data: 'aq:sa:pump' },
+    { text: '➕ Корм', callback_data: 'aq:sa:feed' },
+  ]);
+  keyboard.push([
+    { text: '▶️ Применить сейчас', callback_data: 'aq:sapply' },
+    { text: '↺ Сброс базы', callback_data: 'aq:sreset' },
+  ]);
+  keyboard.push([{ text: '← Назад', callback_data: 'dash:home' }]);
+
+  return { text: lines.join('\n'), reply_markup: { inline_keyboard: keyboard } };
+}
+
+export function buildAquariumSlotEditView(slot) {
+  const typeLabel = slot.type === 'pump' ? 'Помпа' : slot.type === 'light' ? 'Свет' : 'Кормление';
+  const lines = [
+    `⏰ Правило: ${slot.name} (${typeLabel})`,
+    `Статус: ${slot.enabled ? 'включено' : 'выключено'}`,
+    `Время: ${slot.time} (UTC+3), дни: ${formatDaysShort(slot.days)}`,
+    `Действие: ${formatAquariumSlotAction(slot)}`,
+  ];
+
+  const keyboard = [
+    [
+      { text: slot.enabled ? '✅ Включено' : '⚪ Выключено', callback_data: `aq:ste:${slot.id}` },
+      { text: `🕒 Время: ${slot.time}`, callback_data: `aq:stm:${slot.id}` },
+    ],
+  ];
+
+  if (slot.type === 'pump') {
+    keyboard.push([
+      { text: slot.waterPump ? '🌊 Помпа: вкл' : '🌊 Помпа: выкл', callback_data: `aq:spw:${slot.id}` },
+      { text: slot.pumpFlux === 1 ? '⚡ Ур. 2 (сильнее)' : '⚡ Ур. 1 (тише)', callback_data: `aq:spf:${slot.id}` },
+    ]);
+  } else if (slot.type === 'light') {
+    const modeName = LIGHT_MODE_MAP[slot.lightMode] || 'Дневной';
+    keyboard.push([
+      { text: slot.lightOn ? '💡 Свет: вкл' : '💡 Свет: выкл', callback_data: `aq:slw:${slot.id}` },
+      { text: `🎨 ${modeName}`, callback_data: `aq:slm:${slot.id}` },
+    ]);
+    if (slot.lightOn) {
+      keyboard.push(
+        [25, 50, 75, 100].map((pct) => ({
+          text: slot.lightBrightness === pct ? `• ${pct}%` : `${pct}%`,
+          callback_data: `aq:slb:${slot.id}:${pct}`,
+        })),
+      );
+    }
+  } else {
+    keyboard.push(
+      [1, 2, 3].map((n) => ({
+        text: slot.feedMeasure === n ? `• 🍤 ×${n}` : `🍤 ×${n}`,
+        callback_data: `aq:sfd:${slot.id}:${n}`,
+      })),
+    );
+  }
+
+  const daySet = new Set((slot.days || []).map(Number));
+  keyboard.push(
+    [1, 2, 3, 4, 5, 6, 7].map((d) => ({
+      text: daySet.has(d) ? `•${WEEKDAY_SHORT[d]}` : WEEKDAY_SHORT[d],
+      callback_data: `aq:sd:${slot.id}:${d}`,
+    })),
+  );
+  keyboard.push([
+    { text: 'Каждый день', callback_data: `aq:sdp:${slot.id}:all` },
+    { text: 'Будни', callback_data: `aq:sdp:${slot.id}:work` },
+    { text: 'Выходные', callback_data: `aq:sdp:${slot.id}:wknd` },
+  ]);
+  keyboard.push([
+    { text: '🗑 Удалить', callback_data: `aq:sdel:${slot.id}` },
+    { text: '← К расписанию', callback_data: 'aq:sch' },
+  ]);
+
   return { text: lines.join('\n'), reply_markup: { inline_keyboard: keyboard } };
 }
 

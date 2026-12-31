@@ -2,12 +2,17 @@
 // All UI renders inside the single pinned dashboard message; zero Reply Keyboard clutter.
 
 import {
+  getAquariumScheduleConfig,
+  updateAquariumSlot,
+} from '../lib/aquarium_scheduler.js';
+import {
   getRegistry,
   getUserProfile,
   isAuthorized,
   loginUser,
   logoutUser,
 } from '../lib/auth.js';
+import { setAquariumLightBrightness } from '../lib/devices/aquarium.js';
 import {
   cleanupPendingKbNotice,
   closeChatPin,
@@ -23,6 +28,9 @@ import {
   updateSlot,
 } from '../lib/scheduler.js';
 import {
+  buildAquariumLightView,
+  buildAquariumScheduleListView,
+  buildAquariumSlotEditView,
   buildDelayView,
   buildLoginPromptView,
   buildScheduleEditView,
@@ -462,5 +470,95 @@ export default async function (message) {
       subBody: view.text,
       replyMarkup: view.reply_markup,
     });
+    return;
+  }
+
+  if (fsm.step === 'aq_sched_time') {
+    await safeDeleteMessage(chatId, message.message_id);
+    const profile = await getUserProfile(userId);
+    if (!(profile?.subscriptions || []).includes('aquarium')) {
+      await clearFsm(userId);
+      const snap = await getCachedSnapshot();
+      await renderDashboardOnPin(chatId, userId, snap);
+      return;
+    }
+    const parsed = text.length <= 16 ? parseHHMM(text) : null;
+    const slotId = fsm.data?.slotId;
+    if (!parsed) {
+      const view = buildLoginPromptView('Неверный формат. Введите время как ЧЧ:ММ (например, 07:00):');
+      await renderChatScreen(chatId, userId, {
+        screen: 'fsm',
+        activeTab: 'aquarium',
+        text: view.text,
+        replyMarkup: view.reply_markup,
+      });
+      return;
+    }
+    await clearFsm(userId);
+    const updated = await updateAquariumSlot(slotId, { time: parsed.hhmm });
+    if (!updated) {
+      const cfg = await getAquariumScheduleConfig();
+      const listView = buildAquariumScheduleListView(cfg);
+      await renderChatScreen(chatId, userId, {
+        screen: 'sub',
+        activeTab: 'aquarium',
+        subBody: listView.text,
+        replyMarkup: listView.reply_markup,
+      });
+      return;
+    }
+    const editView = buildAquariumSlotEditView(updated.slot);
+    await renderChatScreen(chatId, userId, {
+      screen: 'sub',
+      activeTab: 'aquarium',
+      subBody: editView.text,
+      replyMarkup: editView.reply_markup,
+    });
+    await syncPinnedMessages('aq_sched_change', { skipChatId: chatId, interactive: true });
+    return;
+  }
+
+  if (fsm.step === 'aq_bright_input') {
+    await safeDeleteMessage(chatId, message.message_id);
+    const profile = await getUserProfile(userId);
+    if (!(profile?.subscriptions || []).includes('aquarium')) {
+      await clearFsm(userId);
+      const snap = await getCachedSnapshot();
+      await renderDashboardOnPin(chatId, userId, snap);
+      return;
+    }
+    const clean = text.trim();
+    if (!/^\d{1,3}$/.test(clean) || Number(clean) < 1 || Number(clean) > 100) {
+      const view = buildLoginPromptView('Введите целое число яркости от 1 до 100:');
+      await renderChatScreen(chatId, userId, {
+        screen: 'fsm',
+        activeTab: 'aquarium',
+        text: view.text,
+        replyMarkup: view.reply_markup,
+      });
+      return;
+    }
+    const val = Number(clean);
+    await clearFsm(userId);
+    try {
+      const snap = await setAquariumLightBrightness(val);
+      const view = buildAquariumLightView(snap);
+      await renderChatScreen(chatId, userId, {
+        screen: 'sub',
+        activeTab: 'aquarium',
+        subBody: view.text,
+        replyMarkup: view.reply_markup,
+      });
+      await syncPinnedMessages('aq_bright', { skipChatId: chatId, interactive: true });
+    } catch (err) {
+      const view = buildLoginPromptView(`⚠️ ${err.message}\nПопробуйте ещё раз (1–100):`);
+      await setFsm(userId, 'aq_bright_input', {});
+      await renderChatScreen(chatId, userId, {
+        screen: 'fsm',
+        activeTab: 'aquarium',
+        text: view.text,
+        replyMarkup: view.reply_markup,
+      });
+    }
   }
 }

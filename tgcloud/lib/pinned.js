@@ -2,6 +2,7 @@
 // Updates strictly in place via editMessageText to avoid pin clutter.
 
 import { api, kv, tasks, BotApiError, TaskError } from 'sdk';
+import { getAquariumScheduleConfig } from './aquarium_scheduler.js';
 import { getActiveUsers, getUserProfile } from './auth.js';
 import { sha256Hex } from './crypto.js';
 import {
@@ -117,7 +118,7 @@ export function resolveActiveTab(subscriptions, preferredTab) {
   return subs[0];
 }
 
-export function buildDeviceDashboardForChat(snapshots, preset, schedConfig, subscriptions, preferredTab, nowMs = Date.now()) {
+export function buildDeviceDashboardForChat(snapshots, preset, schedConfig, subscriptions, preferredTab, nowMs = Date.now(), aqSchedConfig = null) {
   const subs = Array.isArray(subscriptions) && subscriptions.length > 0 ? subscriptions : ['kettle'];
   const activeTab = resolveActiveTab(subs, preferredTab);
   const tzOffsetMin = Number.isFinite(schedConfig?.tzOffsetMin) ? schedConfig.tzOffsetMin : DEFAULT_TZ_OFFSET_MIN;
@@ -127,7 +128,7 @@ export function buildDeviceDashboardForChat(snapshots, preset, schedConfig, subs
   if (activeTab === 'vacuum') {
     baseView = buildVacuumDashboardView(snapshots?.vacuum);
   } else if (activeTab === 'aquarium') {
-    baseView = buildAquariumDashboardView(snapshots?.aquarium);
+    baseView = buildAquariumDashboardView(snapshots?.aquarium, aqSchedConfig, nowMs);
   } else {
     baseView = buildDashboardView(snapshots?.kettle, preset, schedConfig, nowMs);
   }
@@ -494,15 +495,16 @@ export async function renderDashboardOnPin(chatId, userId, snapshot, opts = {}) 
   const existing = opts.existingRecord !== undefined
     ? opts.existingRecord
     : await kv.get(pinKey(chatId), { consistent: true });
-  const [preset, schedConfig, profile, snapshots] = await Promise.all([
+  const [preset, schedConfig, aqSchedConfig, profile, snapshots] = await Promise.all([
     opts.preset || getPreset(),
     opts.schedConfig || getScheduleConfig(),
+    opts.aqSchedConfig || getAquariumScheduleConfig(),
     opts.userProfile || getUserProfile(userId),
     opts.snapshots || loadAllDeviceSnapshots(snapshot),
   ]);
   const subs = profile?.subscriptions || ['kettle'];
   const activeTab = resolveActiveTab(subs, opts.activeTab || existing?.activeTab);
-  const view = buildDeviceDashboardForChat(snapshots, preset, schedConfig, subs, activeTab, nowMs);
+  const view = buildDeviceDashboardForChat(snapshots, preset, schedConfig, subs, activeTab, nowMs, aqSchedConfig);
   return renderChatScreen(chatId, userId, {
     ...opts,
     existingRecord: existing,
@@ -567,10 +569,11 @@ export async function syncPinnedMessages(reason = 'manual', opts = {}) {
     return summary;
   }
 
-  const [snapshots, preset, schedConfig] = await Promise.all([
+  const [snapshots, preset, schedConfig, aqSchedConfig] = await Promise.all([
     opts.snapshots || loadAllDeviceSnapshots(opts.snapshot),
     opts.preset || getPreset(),
     opts.schedConfig || getScheduleConfig(),
+    opts.aqSchedConfig || getAquariumScheduleConfig(),
   ]);
   const nextRun = computeNextRun(schedConfig, nowMs);
 
@@ -621,7 +624,7 @@ export async function syncPinnedMessages(reason = 'manual', opts = {}) {
         });
       }
 
-      const userDash = buildDeviceDashboardForChat(snapshots, preset, schedConfig, subs, activeTab, nowMs);
+      const userDash = buildDeviceDashboardForChat(snapshots, preset, schedConfig, subs, activeTab, nowMs, aqSchedConfig);
       const userDashHash = contentHash(userDash.text, userDash.reply_markup);
       return editOrCreatePin(user.chatId, user.userId, userDash.text, userDash.reply_markup, userDashHash, {
         existingRecord: rec,

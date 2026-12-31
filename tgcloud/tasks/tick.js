@@ -3,6 +3,12 @@
 // and refreshes kettle countdowns inside pinned dashboards.
 
 import { api, cache, tasks, TaskError } from 'sdk';
+import {
+  claimAquariumSlotRun,
+  findDueAquariumSlots,
+  getAquariumScheduleConfig,
+  releaseAquariumSlotClaim,
+} from '../lib/aquarium_scheduler.js';
 import { getSubscribedUsers } from '../lib/auth.js';
 import { isVacuumActive } from '../lib/devices/vacuum.js';
 import { syncPinnedMessages } from '../lib/pinned.js';
@@ -59,11 +65,12 @@ export default async function (_input, ctx) {
   const schedConfig = await getScheduleConfig();
   const local = toLocalParts(nowMs, schedConfig.tzOffsetMin);
 
-  const [kettleSnap, vacuumSnap, aquariumSnap, connected] = await Promise.all([
+  const [kettleSnap, vacuumSnap, aquariumSnap, connected, aqSchedConfig] = await Promise.all([
     getCachedSnapshot(),
     getCachedDeviceSnapshot('vacuum'),
     getCachedDeviceSnapshot('aquarium'),
     getConnectedDeviceIds(),
+    getAquariumScheduleConfig(),
   ]);
   const prevKettleStatus = kettleSnap?.online ? kettleSnap.status : null;
   let startedAny = false;
@@ -108,10 +115,43 @@ export default async function (_input, ctx) {
     enqueuedAny = (await enqueuePollOnce('vacuum', 'poll_vacuum', { nowSec })) || enqueuedAny;
   }
 
+  const aquariumSessionBlocked =
+    aquariumSnap?.errorCode === 'SESSION_EXPIRED' && (await isRefreshBlocked('aquarium'));
+  let aqScheduledNow = false;
+  if (connected.includes('aquarium') && !aquariumSessionBlocked) {
+    const dueAqSlots = findDueAquariumSlots(aqSchedConfig, nowMs);
+    if (dueAqSlots.length > 0) {
+      const claimedAqSlots = [];
+      for (const slot of dueAqSlots) {
+        const claimed = await claimAquariumSlotRun(local.dateStr, slot.id, nowSec);
+        if (claimed) claimedAqSlots.push(slot);
+      }
+      if (claimedAqSlots.length > 0) {
+        try {
+          await tasks.enqueue('aq_sched_run', {
+            nowSec,
+            dateStr: local.dateStr,
+            slotIds: claimedAqSlots.map((s) => s.id),
+          });
+          aqScheduledNow = true;
+          enqueuedAny = true;
+        } catch (err) {
+          for (const slot of claimedAqSlots) {
+            await releaseAquariumSlotClaim(local.dateStr, slot.id);
+          }
+          if (!(err instanceof TaskError)) {
+            console.warn('enqueue aq_sched_run failed:', err?.message || err);
+          }
+        }
+      }
+    }
+  }
+
   const shouldPollAquarium =
     connected.includes('aquarium') &&
+    !aqScheduledNow &&
     (!aquariumSnap || local.minute % 10 === 0) &&
-    !(aquariumSnap?.errorCode === 'SESSION_EXPIRED' && (await isRefreshBlocked('aquarium')));
+    !aquariumSessionBlocked;
   if (shouldPollAquarium) {
     enqueuedAny = (await enqueuePollOnce('aquarium', 'poll_aquarium', { nowSec })) || enqueuedAny;
   }
