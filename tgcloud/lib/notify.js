@@ -11,12 +11,14 @@ import {
   PUMP_FAULT_STATUSES,
   PUMP_STATUS_MAP,
   TEMP_STATUS_MAP,
+  formatAquariumExceptionLines,
 } from './devices/aquarium.js';
 import {
   CLEANING_VACUUM_STATUSES,
   DOCKED_VACUUM_STATUSES,
   VACUUM_CONSUMABLE_RESET_PCT,
   VACUUM_CONSUMABLE_WARN_PCT,
+  decodeVacuumFault,
 } from './devices/vacuum.js';
 import { COOK_MODES } from './xiaomi.js';
 
@@ -225,15 +227,19 @@ export function diffVacuumEvents(prev, curr, state, nowMs = Date.now()) {
 
   // Stuck / new error code.
   if (currStatus === 4 && prevStatus !== 4) {
+    const decoded = decodeVacuumFault(currFault);
     events.push({
       kind: 'vac_error',
-      text: `⚠️ Пылесос: ошибка или застревание${currFault ? ` (код ${currFault})` : ''}.`,
+      text: decoded
+        ? `⚠️ Пылесос: ошибка или застревание — ${decoded.text}.`
+        : '⚠️ Пылесос: ошибка или застревание.',
     });
     next.lastFaultCode = currFault;
   } else if (currFault > 0 && currFault !== next.lastFaultCode) {
+    const decoded = decodeVacuumFault(currFault);
     events.push({
       kind: 'vac_fault',
-      text: `⚠️ Пылесос: код состояния ${currFault}. Проверьте приложение Mi Home.`,
+      text: `⚠️ Пылесос: ${decoded.text}.`,
     });
     next.lastFaultCode = currFault;
   } else if (currFault === 0 && next.lastFaultCode > 0) {
@@ -369,23 +375,29 @@ export function diffAquariumEvents(prev, curr, state, nowMs = Date.now()) {
     }
   }
 
-  // Exception card bitmask change.
-  const mask = Number(curr.exceptionTrigger) || 0;
-  if (mask > 0 && mask !== next.lastExceptionMask) {
-    events.push({
-      kind: 'aq_exception',
-      text: `⚠️ Аквариум: новое предупреждение (код исключения ${mask}). Проверьте Mi Home.`,
-    });
-    next.lastExceptionMask = mask;
-  } else if (mask === 0 && next.lastExceptionMask > 0) {
-    next.lastExceptionMask = 0;
+  // Exception card bitmask change: alert strictly on newly set bits only.
+  const prevMask = (Number(next.lastExceptionMask) || 0) >>> 0;
+  const currMask = (Number(curr.exceptionTrigger) || 0) >>> 0;
+  const newlySetMask = (currMask & (~prevMask)) >>> 0;
+  if (newlySetMask !== 0) {
+    const exLines = formatAquariumExceptionLines(newlySetMask, { filterPct: curr.filterPct });
+    if (exLines.length > 0) {
+      const text = exLines.length === 1
+        ? `⚠️ Аквариум: ${exLines[0].replace(/^⚠️\s*/, '')}`
+        : `Аквариум:\n${exLines.join('\n')}`;
+      events.push({
+        kind: 'aq_exception',
+        text,
+      });
+    }
   }
+  next.lastExceptionMask = currMask;
 
   next.lastSnapshot = {
     waterPumpStatus: currPump,
     tempStatus: currTempSt,
     temperature: curr.temperature,
-    exceptionTrigger: mask,
+    exceptionTrigger: currMask,
   };
   next.updatedAt = nowMs;
   return { events, nextState: next };

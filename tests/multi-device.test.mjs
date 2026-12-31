@@ -334,13 +334,13 @@ test('Adaptive UI for 1/2/3 devices, per-chat activeTab preserved under cron, an
   const v2 = buildDeviceDashboardForChat(snapshots, preset, sched, ['kettle', 'vacuum'], 'vacuum', nowMs);
   assert.equal(v2.reply_markup.inline_keyboard.length, 5);
   assert.equal(v2.reply_markup.inline_keyboard[0].length, 2);
-  assert.ok(v2.reply_markup.inline_keyboard[0][1].text.startsWith('• '));
+  assert.ok(v2.reply_markup.inline_keyboard[0][1].text.startsWith('✅ '));
 
   // 3 devices: 1 tab row (3 buttons) + 4 device rows = 5 rows.
   const v3 = buildDeviceDashboardForChat(snapshots, preset, sched, ['kettle', 'vacuum', 'aquarium'], 'aquarium', nowMs);
   assert.equal(v3.reply_markup.inline_keyboard.length, 5);
   assert.equal(v3.reply_markup.inline_keyboard[0].length, 3);
-  assert.ok(v3.reply_markup.inline_keyboard[0][2].text.startsWith('• '));
+  assert.ok(v3.reply_markup.inline_keyboard[0][2].text.startsWith('✅ '));
 
   // Per-chat activeTab survives cron sync without resetting to kettle.
   await kv.set(AUTH_REGISTRY_KEY, {

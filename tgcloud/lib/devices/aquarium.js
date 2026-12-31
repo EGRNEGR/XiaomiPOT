@@ -102,6 +102,94 @@ export const TEMP_STATUS_MAP = {
   2: 'Ошибка',
 };
 
+// Extensible dictionary for exception-card bitmask (SIID 12 / PIID 1, uint32).
+// Bit 16 confirmed via Mi Home card on xiaomi.fishbowl.m200 ("滤材过期" / filter expired).
+// Additional bits can be added as they are confirmed.
+export const AQUARIUM_EXCEPTION_BITS = {
+  16: { title: 'Фильтр просрочен', hint: 'замените фильтрующий элемент' },
+};
+
+export function extractActiveBits(mask) {
+  const m = (Number(mask) || 0) >>> 0;
+  const bits = [];
+  for (let bitIdx = 0; bitIdx < 32; bitIdx += 1) {
+    const bitVal = (1 << bitIdx) >>> 0;
+    if ((m & bitVal) !== 0) {
+      bits.push(bitVal);
+    }
+  }
+  return bits;
+}
+
+export function decodeAquariumExceptions(mask, opts = {}) {
+  const dictionary = opts.dictionary || AQUARIUM_EXCEPTION_BITS;
+  const unsigned = (Number(mask) || 0) >>> 0;
+  const bits = extractActiveBits(unsigned);
+  let hasUnknown = false;
+  let hasKnownFilterExpired = false;
+
+  const items = bits.map((bit) => {
+    if (Object.hasOwn(dictionary, bit)) {
+      const def = dictionary[bit];
+      if (bit === 16) hasKnownFilterExpired = true;
+      return {
+        bit,
+        known: true,
+        title: String(def.title || ''),
+        hint: def.hint ? String(def.hint) : '',
+      };
+    }
+    hasUnknown = true;
+    return {
+      bit,
+      known: false,
+      title: `Предупреждение Mi Home (бит ${bit})`,
+      hint: 'проверьте Mi Home',
+    };
+  });
+
+  // Sort known warnings before supplementary unknown bits.
+  items.sort((a, b) => (a.known === b.known ? a.bit - b.bit : a.known ? -1 : 1));
+
+  const filterHint =
+    items.length > 0 &&
+    hasUnknown &&
+    !hasKnownFilterExpired &&
+    Number.isFinite(opts.filterPct) &&
+    opts.filterPct === 0
+      ? 'Возможно связано с истёкшим фильтром (0%).'
+      : null;
+
+  return { mask: unsigned, bits, items, hasUnknown, filterHint };
+}
+
+export function formatAquariumExceptionLines(mask, opts = {}) {
+  const decoded = decodeAquariumExceptions(mask, opts);
+  if (decoded.items.length === 0) return [];
+
+  const hasKnown = decoded.items.some((i) => i.known);
+  const lines = [];
+
+  if (hasKnown) {
+    for (const item of decoded.items) {
+      if (item.known) {
+        lines.push(`⚠️ ${item.title}${item.hint ? ` — ${item.hint}` : ''}`);
+      } else {
+        lines.push(`ℹ️ Доп. предупреждение (бит ${item.bit})`);
+      }
+    }
+  } else if (decoded.items.length === 1) {
+    lines.push(`⚠️ Предупреждение Mi Home (бит ${decoded.items[0].bit})`);
+  } else {
+    lines.push(`⚠️ Предупреждения Mi Home (биты ${decoded.bits.join(', ')})`);
+  }
+
+  if (decoded.filterHint) {
+    lines.push(`💡 ${decoded.filterHint}`);
+  }
+  return lines;
+}
+
 const AQUARIUM_SETTINGS = {
   alarm: { ...AQUARIUM_SPEC.props.alarm, label: 'Звук' },
   indicatorLight: { ...AQUARIUM_SPEC.props.indicatorLight, label: 'Индикатор' },

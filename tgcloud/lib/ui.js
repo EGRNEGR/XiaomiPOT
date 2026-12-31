@@ -16,6 +16,8 @@ import { COOK_MODES, WATER_MODES } from './xiaomi.js';
 import {
   CLEANING_VACUUM_STATUSES,
   VACUUM_CONSUMABLE_WARN_PCT,
+  decodeVacuumFault,
+  formatVacuumFaultSummary,
   getLowVacuumConsumables,
   isVacuumActive,
 } from './devices/vacuum.js';
@@ -28,6 +30,7 @@ import {
   FLOW_SPEED_MAP,
   LIGHT_MODE_MAP,
   PUMP_FAULT_STATUSES,
+  formatAquariumExceptionLines,
 } from './devices/aquarium.js';
 
 export const DEVICE_META = {
@@ -48,9 +51,8 @@ export function buildDeviceTabRow(subscriptions, activeTab) {
     .filter((id) => Object.hasOwn(DEVICE_META, id))
     .map((id) => {
       const m = DEVICE_META[id];
-      const prefix = id === activeTab ? '• ' : '';
       return {
-        text: `${prefix}${m.emoji} ${m.label}`,
+        text: id === activeTab ? `✅ ${m.label}` : `${m.emoji} ${m.label}`,
         callback_data: `dev:tab:${m.code}`,
       };
     });
@@ -66,7 +68,10 @@ export function buildVacuumStatusLine(snap) {
   if (!snap) return '⚠️ Пылесос: статус не получен';
   if (snap.online === false || snap.errorText) return `⚠️ Пылесос: ${snap.errorText || 'не в сети'}`;
   if (snap.status === 4) {
-    return `⚠️ Пылесос: ошибка${snap.fault ? ` (код ${snap.fault})` : ''}, ${snap.battery}%`;
+    const decoded = decodeVacuumFault(snap.fault);
+    return decoded
+      ? `⚠️ Пылесос: ${decoded.title}, ${snap.battery}%`
+      : `⚠️ Пылесос: ошибка, ${snap.battery}%`;
   }
   if (CLEANING_VACUUM_STATUSES.has(snap.status)) {
     const area = snap.cleanArea ? `, ${snap.cleanArea} м²` : '';
@@ -638,8 +643,9 @@ export function buildVacuumDashboardView(snap) {
       : `Всего уборок: ${snap.totals?.count || 0}`;
     lines.push(`Режим: ${snap.modeLabel}, влажность: ${snap.mopModeLabel}`);
     lines.push(`${timeArea}, бак: ${snap.waterboxInstalled ? 'есть' : 'нет'}`);
-    if (snap.fault > 0) {
-      lines.push(`⚠️ Код состояния: ${snap.fault}`);
+    const faultSummary = formatVacuumFaultSummary(snap);
+    for (const item of faultSummary.items) {
+      lines.push(`⚠️ ${item.text}`);
     }
     const low = getLowVacuumConsumables(snap, VACUUM_CONSUMABLE_WARN_PCT);
     if (low.length > 0) {
@@ -758,7 +764,7 @@ export function buildAquariumDashboardView(snap, aqSchedConfig = null, nowMs = D
     lines.push(`Помпа: ${snap.waterPump ? 'вкл' : 'выкл'} (${snap.pumpFluxLabel}, ${snap.waterPumpStatusLabel.toLowerCase()}), свет: ${lightDesc}`);
     lines.push(`Фильтр: ${snap.filterPct}% (${snap.filterHours} ч), кормлений сегодня: ${snap.todayFeededNum}`);
     if (snap.exceptionTrigger > 0) {
-      lines.push(`⚠️ Предупреждение Mi Home (код ${snap.exceptionTrigger})`);
+      lines.push(...formatAquariumExceptionLines(snap.exceptionTrigger, { filterPct: snap.filterPct }));
     }
   }
   if (aqSchedConfig) {
@@ -771,7 +777,7 @@ export function buildAquariumDashboardView(snap, aqSchedConfig = null, nowMs = D
 
   const keyboard = [
     [
-      { text: '🍤 Кормить ×1', callback_data: 'aq:feed:1' },
+      { text: '🍤 Корм ×1', callback_data: 'aq:feed:1' },
       { text: '🍤 ×2', callback_data: 'aq:feed:2' },
       { text: '🍤 ×3', callback_data: 'aq:feed:3' },
     ],
@@ -784,8 +790,8 @@ export function buildAquariumDashboardView(snap, aqSchedConfig = null, nowMs = D
       { text: fluxBtn, callback_data: 'aq:flux' },
     ],
     [
-      { text: '⏰ Расписание', callback_data: 'aq:sch' },
-      { text: '⚙️ Настройки', callback_data: 'aq:set' },
+      { text: '⏰ График', callback_data: 'aq:sch' },
+      { text: '⚙️ Опции', callback_data: 'aq:set' },
       { text: '🔄', callback_data: 'aq:ref' },
     ],
   ];
