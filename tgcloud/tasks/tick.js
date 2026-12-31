@@ -2,15 +2,15 @@
 // fans out staggered per-device polls via tasks.enqueue so slow regions stay isolated,
 // and refreshes kettle countdowns inside pinned dashboards.
 
-import { api, cache, tasks, TaskError } from 'sdk';
+import { cache, tasks, TaskError } from 'sdk';
 import {
   claimAquariumSlotRun,
   findDueAquariumSlots,
   getAquariumScheduleConfig,
   releaseAquariumSlotClaim,
 } from '../lib/aquarium_scheduler.js';
-import { getSubscribedUsers } from '../lib/auth.js';
 import { isVacuumActive } from '../lib/devices/vacuum.js';
+import { dispatchNotifications } from '../lib/notify.js';
 import { syncPinnedMessages } from '../lib/pinned.js';
 import {
   claimSlotRun,
@@ -29,18 +29,7 @@ import {
 } from '../lib/xiaomi.js';
 
 async function notifyKettleSubscribers(text) {
-  const users = await getSubscribedUsers('kettle');
-  for (const user of users) {
-    try {
-      await api.sendMessage({
-        chat_id: user.chatId,
-        text,
-        disable_notification: false,
-      });
-    } catch {
-      // Isolate delivery errors (e.g. 403) so other subscribers still receive alerts.
-    }
-  }
+  await dispatchNotifications('kettle', [{ kind: 'kettle_schedule', text }]);
 }
 
 async function enqueuePollOnce(deviceId, taskName, input) {

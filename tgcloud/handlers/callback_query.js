@@ -64,7 +64,11 @@ import {
   stopVacuumClean,
   stopVacuumDry,
 } from '../lib/devices/vacuum.js';
-import { markManualKettleStop, processDeviceTransition } from '../lib/notify.js';
+import {
+  clearAllDeviceNotificationsForChat,
+  markManualKettleStop,
+  processDeviceTransition,
+} from '../lib/notify.js';
 import {
   closeChatPin,
   pinKey,
@@ -241,6 +245,7 @@ export default async function (cb) {
       await safeDeleteMessage(chatId, existingPin.kbNoticeMessageId);
     }
     await clearFsm(userId);
+    await clearAllDeviceNotificationsForChat(chatId);
     await logoutUser(userId);
     const kbMsgId = await removeReplyKeyboard(chatId);
     await closeChatPin(chatId, userId, Date.now(), { kbNoticeMessageId: kbMsgId });

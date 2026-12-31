@@ -418,40 +418,83 @@ async function markPinChatInactive(chatId) {
   }
 }
 
+export const NOTIFY_LAST_MSG_TTL_SECONDS = 259200; // 3 days
+
+export function notifyLastMsgKey(deviceId, chatId) {
+  return `notify:lastmsg:${deviceId}:${chatId}`;
+}
+
+async function safeDeleteNotifMessage(chatId, messageId) {
+  try {
+    await api.deleteMessage({ chat_id: chatId, message_id: messageId });
+  } catch {
+    // Ignore already-deleted or >48h messages; never break notification delivery.
+  }
+}
+
+export async function clearAllDeviceNotificationsForChat(chatId) {
+  const devices = ['kettle', 'vacuum', 'aquarium'];
+  const keys = devices.map((d) => notifyLastMsgKey(d, chatId));
+  const records = await kv.getMany(keys);
+  await Promise.all(
+    keys.map(async (key, idx) => {
+      const rec = records[idx];
+      if (rec && rec.messageId) {
+        await safeDeleteNotifMessage(chatId, rec.messageId);
+      }
+      await kv.delete(key);
+    }),
+  );
+}
+
 export async function dispatchNotifications(deviceId, events, opts = {}) {
-  if (!events || events.length === 0) return { sent: 0, forbidden: 0, rateLimited: 0, errors: 0 };
-  const users = opts.users || (await getSubscribedUsers(deviceId, { consistent: false }));
+  const validTexts = (events || []).map((e) => (e && e.text ? String(e.text).trim() : '')).filter(Boolean);
   const summary = { sent: 0, forbidden: 0, rateLimited: 0, errors: 0 };
+  if (validTexts.length === 0) return summary;
+
+  const text = validTexts.join('\n');
+  const users = opts.users || (await getSubscribedUsers(deviceId, { consistent: false }));
   if (users.length === 0) return summary;
 
-  for (const ev of events) {
-    const results = await Promise.all(
-      users.map(async (user) => {
-        try {
-          await api.sendMessage({
-            chat_id: user.chatId,
-            text: ev.text,
-            disable_notification: false,
-          });
-          return 'sent';
-        } catch (err) {
-          if (isForbiddenBotError(err)) {
-            await markPinChatInactive(user.chatId);
-            return 'forbidden';
+  const msgKeys = users.map((u) => notifyLastMsgKey(deviceId, u.chatId));
+  const prevRecords = await kv.getMany(msgKeys);
+
+  const results = await Promise.all(
+    users.map(async (user, i) => {
+      const key = msgKeys[i];
+      const prevRec = prevRecords[i] || null;
+      try {
+        const sent = await api.sendMessage({
+          chat_id: user.chatId,
+          text,
+          disable_notification: false,
+        });
+        const newMsgId = sent && sent.message_id ? sent.message_id : null;
+        if (newMsgId) {
+          await kv.set(key, { messageId: newMsgId, at: Date.now() }, { ttl: NOTIFY_LAST_MSG_TTL_SECONDS });
+          if (prevRec && prevRec.messageId && prevRec.messageId !== newMsgId) {
+            await safeDeleteNotifMessage(user.chatId, prevRec.messageId);
           }
-          if (err instanceof BotApiError && err.code === 429) {
-            return 'rate_limited';
-          }
-          return 'error';
         }
-      }),
-    );
-    for (const r of results) {
-      if (r === 'sent') summary.sent += 1;
-      else if (r === 'forbidden') summary.forbidden += 1;
-      else if (r === 'rate_limited') summary.rateLimited += 1;
-      else summary.errors += 1;
-    }
+        return 'sent';
+      } catch (err) {
+        if (isForbiddenBotError(err)) {
+          await markPinChatInactive(user.chatId);
+          return 'forbidden';
+        }
+        if (err instanceof BotApiError && err.code === 429) {
+          return 'rate_limited';
+        }
+        return 'error';
+      }
+    }),
+  );
+
+  for (const r of results) {
+    if (r === 'sent') summary.sent += 1;
+    else if (r === 'forbidden') summary.forbidden += 1;
+    else if (r === 'rate_limited') summary.rateLimited += 1;
+    else summary.errors += 1;
   }
   return summary;
 }

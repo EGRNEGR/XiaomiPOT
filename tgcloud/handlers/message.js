@@ -20,7 +20,7 @@ import {
   renderDashboardOnPin,
   syncPinnedMessages,
 } from '../lib/pinned.js';
-import { markManualKettleStop } from '../lib/notify.js';
+import { clearAllDeviceNotificationsForChat, markManualKettleStop } from '../lib/notify.js';
 import {
   getScheduleConfig,
   parseHHMM,
@@ -156,6 +156,7 @@ export default async function (message) {
   if (text === '/logout') {
     await safeDeleteMessage(chatId, message.message_id);
     await clearFsm(userId);
+    await clearAllDeviceNotificationsForChat(chatId);
     await logoutUser(userId);
     const kbMsgId = await removeReplyKeyboard(chatId);
     await closeChatPin(chatId, userId, Date.now(), { kbNoticeMessageId: kbMsgId });

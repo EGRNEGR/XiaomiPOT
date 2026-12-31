@@ -1,15 +1,15 @@
 // Background task for executing Aquarium (xiaomi.fishbowl.m200) schedule transitions
 // and manual "apply current period" actions without slowing down tick.js.
 
-import { api, kv } from 'sdk';
+import { kv } from 'sdk';
 import {
   AQ_SCHED_CONFIG_KEY,
   computeActiveAquariumState,
   defaultAquariumScheduleConfig,
+  formatAquariumSlotAction,
   getAquariumScheduleConfig,
   mergeAquariumSlotsToBatch,
 } from '../lib/aquarium_scheduler.js';
-import { getSubscribedUsers } from '../lib/auth.js';
 import {
   AQUARIUM_FEED_COOLDOWN_KEY,
   AQUARIUM_FEED_COOLDOWN_SECONDS,
@@ -17,24 +17,12 @@ import {
   feedAquariumFish,
   getAquariumStatus,
 } from '../lib/devices/aquarium.js';
-import { processDeviceTransition } from '../lib/notify.js';
+import { dispatchNotifications, processDeviceTransition } from '../lib/notify.js';
 import { syncPinnedMessages } from '../lib/pinned.js';
 import { getDeviceSession, saveDeviceSnapshot } from '../lib/xiaomi.js';
 
 async function notifyAquariumSubscribers(text) {
-  const users = await getSubscribedUsers('aquarium');
-  for (const user of users) {
-    if (user.notificationsEnabled === false) continue;
-    try {
-      await api.sendMessage({
-        chat_id: user.chatId,
-        text,
-        disable_notification: false,
-      });
-    } catch {
-      // Isolate delivery errors (e.g. 403) so other subscribers still receive alerts.
-    }
-  }
+  await dispatchNotifications('aquarium', [{ kind: 'aq_schedule', text }]);
 }
 
 async function applyWithNetworkRetry(changes, session) {
@@ -151,6 +139,7 @@ export default async function (input = {}) {
   const { changes, feedMeasure } = mergeAquariumSlotsToBatch(slots);
   const slotNames = slots.map((s) => `${s.name} (${s.time})`).join(', ');
   let lastSnap = null;
+  let fedNow = 0;
 
   try {
     if (Object.keys(changes).length > 0) {
@@ -166,12 +155,36 @@ export default async function (input = {}) {
       if (claimed) {
         try {
           lastSnap = await feedAquariumFish(feedMeasure, { session });
-          await notifyAquariumSubscribers(`🍤 Аквариум: покормлено по расписанию (×${feedMeasure})`);
+          fedNow = feedMeasure;
         } catch (feedErr) {
           await kv.delete(AQUARIUM_FEED_COOLDOWN_KEY);
           throw feedErr;
         }
       }
+    }
+
+    const runEvents = [];
+    if (Object.keys(changes).length > 0) {
+      const nonFeedSummary = slots
+        .filter((s) => s.type !== 'feed')
+        .map((s) => formatAquariumSlotAction(s))
+        .filter(Boolean)
+        .join(', ');
+      if (nonFeedSummary) {
+        runEvents.push({
+          kind: 'aq_schedule_done',
+          text: `🐟 Аквариум: по расписанию (${slots[0].time}) — ${nonFeedSummary}.`,
+        });
+      }
+    }
+    if (fedNow > 0) {
+      runEvents.push({
+        kind: 'aq_schedule_feed',
+        text: `🍤 Аквариум: покормлено по расписанию (×${fedNow}).`,
+      });
+    }
+    if (runEvents.length > 0) {
+      await dispatchNotifications('aquarium', runEvents);
     }
 
     if (lastSnap) {
@@ -182,7 +195,7 @@ export default async function (input = {}) {
       ok: true,
       mode: 'slots',
       applied: changes,
-      fed: feedMeasure,
+      fed: fedNow,
       state: summarizeState(lastSnap),
     };
   } catch (err) {
