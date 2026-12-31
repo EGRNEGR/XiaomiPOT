@@ -64,44 +64,53 @@ export function prependDeviceTabs(inlineKeyboard, subscriptions, activeTab) {
   return [tabRow, ...inlineKeyboard];
 }
 
+function formatDurationCompact(totalMinutes) {
+  const mins = Math.max(0, Math.round(Number(totalMinutes) || 0));
+  if (mins === 0) return '<1 мин';
+  if (mins < 60) return `${mins} мин`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m === 0 ? `${h} ч` : `${h}ч ${m}м`;
+}
+
 export function buildVacuumStatusLine(snap) {
-  if (!snap) return '⚠️ Пылесос: статус не получен';
-  if (snap.online === false || snap.errorText) return `⚠️ Пылесос: ${snap.errorText || 'не в сети'}`;
+  if (!snap) return '⚠️ Пылесос | статус не получен';
+  if (snap.online === false || snap.errorText) return `⚠️ Пылесос | ${snap.errorText || 'не в сети'}`;
   if (snap.status === 4) {
     const decoded = decodeVacuumFault(snap.fault);
     return decoded
-      ? `⚠️ Пылесос: ${decoded.title}, ${snap.battery}%`
-      : `⚠️ Пылесос: ошибка, ${snap.battery}%`;
+      ? `⚠️ Пылесос | ${decoded.title} | ${snap.battery}%`
+      : `⚠️ Пылесос | ошибка | ${snap.battery}%`;
   }
   if (CLEANING_VACUUM_STATUSES.has(snap.status)) {
-    const area = snap.cleanArea ? `, ${snap.cleanArea} м²` : '';
-    return `🤖 ${snap.statusLabel}${area}, ${snap.battery}%`;
+    const area = snap.cleanArea ? ` | ${snap.cleanArea} м²` : '';
+    return `🤖 ${snap.statusLabel}${area} | ${snap.battery}%`;
   }
   if (snap.status === 8 && snap.dryLeftTime > 0) {
-    return `🤖 Сушка тряпок — осталось ${formatDurationRu(snap.dryLeftTime)}`;
+    return `🤖 Сушка | ${formatDurationCompact(snap.dryLeftTime)}`;
   }
   if (snap.status === 5 || snap.status === 9 || snap.status === 10 || snap.status === 22) {
-    return `🤖 ${snap.statusLabel}, ${snap.battery}%`;
+    return `🤖 ${snap.statusLabel} | ${snap.battery}%`;
   }
   const low = getLowVacuumConsumables(snap, VACUUM_CONSUMABLE_WARN_PCT);
   if (low.length > 0) {
-    return `🤖 На базе, ${snap.battery}% — износ расходников (${low.length})`;
+    return `🤖 На базе | ${snap.battery}% | износ (${low.length})`;
   }
-  return `🤖 ${snap.statusLabel}, ${snap.battery}%`;
+  return `🤖 ${snap.statusLabel} | ${snap.battery}%`;
 }
 
 export function buildAquariumStatusLine(snap) {
-  if (!snap) return '⚠️ Аквариум: статус не получен';
-  if (snap.online === false || snap.errorText) return `⚠️ Аквариум: ${snap.errorText || 'не в сети'}`;
+  if (!snap) return '⚠️ Аквариум | статус не получен';
+  if (snap.online === false || snap.errorText) return `⚠️ Аквариум | ${snap.errorText || 'не в сети'}`;
   if (PUMP_FAULT_STATUSES.has(snap.waterPumpStatus)) {
-    return `⚠️ Аквариум: помпа (${snap.waterPumpStatusLabel.toLowerCase()})`;
+    return `⚠️ Аквариум | помпа (${snap.waterPumpStatusLabel.toLowerCase()})`;
   }
   if (snap.tempStatus === 0 || snap.tempStatus === 2) {
-    return `⚠️ Аквариум: датчик t° (${snap.tempStatusLabel.toLowerCase()})`;
+    return `⚠️ Аквариум | датчик t° (${snap.tempStatusLabel.toLowerCase()})`;
   }
   const lightText = snap.lightOn ? 'свет вкл' : 'свет выкл';
-  const filterWarn = snap.filterPct <= AQUARIUM_FILTER_WARN_PCT ? `, фильтр ${snap.filterPct}%` : '';
-  return `🐟 Аквариум, ${snap.temperature} °C, ${lightText}${filterWarn}`;
+  const filterWarn = snap.filterPct <= AQUARIUM_FILTER_WARN_PCT ? ` | фильтр ${snap.filterPct}%` : '';
+  return `🐟 ${snap.temperature} °C | ${lightText}${filterWarn}`;
 }
 
 // Compute the single-line Telegram pinned preview strictly from the chat's subscribed devices.
@@ -194,8 +203,70 @@ function formatFinishClock(nowMs, addMinutes, tzOffsetMin) {
   return target.hhmm;
 }
 
-// Ultra-compact single-line summary placed on Line 1 so it appears in Telegram's pinned bar.
+// Ultra-compact single-line summary for Telegram's pinned top bar (fits without clipping on mobile).
 export function buildStatusLine(snapshot, nextRun, nowMs = Date.now(), tzOffsetMin = DEFAULT_TZ_OFFSET_MIN) {
+  if (!snapshot) {
+    return '⚠️ Чайник | статус не получен';
+  }
+  if (snapshot.online === false || snapshot.errorText) {
+    return `⚠️ ${snapshot.errorText || 'Чайник не в сети'}`;
+  }
+  if (snapshot.fault && snapshot.fault !== 0) {
+    const label = String(snapshot.faultLabel || `код ${snapshot.fault}`).toLowerCase();
+    return `⚠️ Чайник | ${label}`;
+  }
+
+  const basketText = snapshot.teaBasketStatus === 1 ? 'опущен' : 'поднят';
+  const modeDef = COOK_MODES[snapshot.cookMode];
+  const modeTitle = modeDef ? `${modeDef.emoji} ${modeDef.name}` : snapshot.cookModeLabel || 'Чай';
+  const modeName = modeDef ? modeDef.name : snapshot.cookModeLabel || 'Чай';
+
+  if (snapshot.status === 2) {
+    const rem = Number(snapshot.leftTime) || 0;
+    if (rem > 0) {
+      const endClock = formatFinishClock(nowMs, rem, tzOffsetMin);
+      return `${modeTitle} | ${formatDurationCompact(rem)} | до ${endClock}`;
+    }
+    if (snapshot.cookMode === 1) {
+      return `${modeTitle} | до 100 °C`;
+    }
+    if (snapshot.cookMode === 7) {
+      const targetKw = Number(snapshot.keepWarmTemp) || modeDef?.keepWarmTemp || 65;
+      return `${modeTitle} | до ${targetKw} °C`;
+    }
+    const soakTemp = Number(snapshot.soakingTemp) || modeDef?.soakingTemp || 95;
+    if (snapshot.teaBasketStatus === 1) {
+      return `${modeTitle} | заварка ${soakTemp} °C`;
+    }
+    if (snapshot.waterMode === 1 && soakTemp < 100) {
+      return `${modeTitle} | 100→${soakTemp} °C`;
+    }
+    return `${modeTitle} | до ${soakTemp} °C`;
+  }
+  if (snapshot.status === 3) {
+    const rem = Number(snapshot.reservationLeftTime) || 0;
+    if (rem > 0) {
+      const startClock = formatFinishClock(nowMs, rem, tzOffsetMin);
+      return `⏳ ${modeName} | ${formatDurationCompact(rem)} | в ${startClock}`;
+    }
+    return `⏳ ${modeName} | отложенный старт`;
+  }
+  if (snapshot.status === 4) {
+    const rem = Number(snapshot.leftTime) || 0;
+    if (rem > 0) {
+      const endClock = formatFinishClock(nowMs, rem, tzOffsetMin);
+      return `♨️ ${snapshot.keepWarmTemp} °C | ${formatDurationCompact(rem)} | до ${endClock}`;
+    }
+    return `♨️ Подогрев | до ${snapshot.keepWarmTemp} °C`;
+  }
+
+  if (nextRun && nextRun.hhmm) {
+    return `🫖 Готов | ${snapshot.temperature} °C | старт ${nextRun.hhmm}`;
+  }
+  return `🫖 Готов | ${snapshot.temperature} °C | ${basketText}`;
+}
+
+export function buildDetailedKettleHeader(snapshot, nowMs = Date.now(), tzOffsetMin = DEFAULT_TZ_OFFSET_MIN) {
   if (!snapshot) {
     return '⚠️ Статус не получен — нажмите «Обновить»';
   }
@@ -254,8 +325,8 @@ export function buildStatusLine(snapshot, nextRun, nowMs = Date.now(), tzOffsetM
   return `🫖 Готов, ${snapshot.temperature} °C, заварник ${basketText}`;
 }
 
-export function composeSubmenuText(statusLine, subBody) {
-  return `${statusLine}\n\n${subBody}`;
+export function composeSubmenuText(_statusLine, subBody) {
+  return String(subBody || '');
 }
 
 export function buildClosedView() {
@@ -296,11 +367,11 @@ export function buildUnauthStartView({ isFirstOwner = false } = {}) {
   };
 }
 
-// Single unified pinned dashboard: compact Line 1 + 2–3 clean lines + exact 4-row inline grid.
+// Interactive dashboard panel (Message 2, unpinned, below compact pinned bar).
 export function buildDashboardView(snapshot, preset, schedConfig, nowMs = Date.now()) {
   const tzOffsetMin = Number.isFinite(schedConfig?.tzOffsetMin) ? schedConfig.tzOffsetMin : DEFAULT_TZ_OFFSET_MIN;
   const nextRun = computeNextRun(schedConfig, nowMs);
-  const statusLine = buildStatusLine(snapshot, nextRun, nowMs, tzOffsetMin);
+  const statusLine = buildDetailedKettleHeader(snapshot, nowMs, tzOffsetMin);
   const lines = [statusLine];
 
   if (!snapshot || !snapshot.online) {
@@ -342,11 +413,11 @@ export function buildDashboardView(snapshot, preset, schedConfig, nowMs = Date.n
     : '🫖 Опустить';
 
   const keyboard = [
-    // Row 1: Start + always-available emergency Stop (single full-width Stop while active)
+    // Row 1: Preset run (concise name so tea never clips) + always-available emergency Stop
     isActive
       ? [{ text: '⏹ Стоп', callback_data: 'kettle:stop' }]
       : [
-          { text: `▶️ Быстрый старт (${preset.label})`, callback_data: 'preset:run' },
+          { text: `▶️ ${preset.label}`, callback_data: 'preset:run' },
           { text: '⏹ Стоп', callback_data: 'kettle:stop' },
         ],
     // Row 2: Quick reheat + 1-tap tea basket toggle

@@ -125,7 +125,7 @@ test('Vacuum Dreame/X20+ fault table decodes 68, common codes, 4/18, and rare fa
   assert.ok(!vacView.text.includes('Неизвестный код 68'));
 
   const statusLine = buildVacuumStatusLine({ ...snap, status: 4 });
-  assert.equal(statusLine, '⚠️ Пылесос: Уборка завершена — снимите и промойте тряпки, 100%');
+  assert.equal(statusLine, '⚠️ Пылесос | Уборка завершена — снимите и промойте тряпки | 100%');
 
   // Vacuum notification uses identical decoded text and suppresses duplicate fault 68.
   const baseState = {

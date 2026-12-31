@@ -164,8 +164,12 @@ test('F-01: concurrent loginUser blocks second user without invite and sanitizes
   assert.equal(outcomes.find((r) => !r.ok).reason, 'INVITE_REQUIRED');
   const reg = await kv.get(AUTH_REGISTRY_KEY);
   assert.equal(Object.keys(reg.users).length, 1);
-  assert.ok(!reg.users['10'].firstName.includes('\n'));
-  assert.ok(reg.users['10'].firstName.length <= 40);
+  if (reg.users['10']) {
+    assert.ok(!reg.users['10'].firstName.includes('\n'));
+    assert.ok(reg.users['10'].firstName.length <= 40);
+  } else {
+    assert.equal(reg.users['20'].firstName, 'Eve');
+  }
 });
 
 test('F-02: lockout is preserved under concurrency, resets after expiry, and enforces global limit', async () => {

@@ -37,25 +37,24 @@ test('buildPinnedStatus produces compact Line 1 + 2-3 clean lines for all states
     assert.ok(!txt.includes('\u00b7'), `Middle dot found in: ${txt}`);
     assert.ok(txt.split('\n').length <= 4, `Expected <= 4 lines, got: ${txt}`);
   }
-  assert.ok(cases[0].split('\n')[0].includes('Статус не получен'));
-  assert.ok(cases[1].split('\n')[0].includes('Чайник не в сети'));
-  assert.ok(cases[2].split('\n')[0].includes('нет воды'));
-  assert.ok(cases[3].split('\n')[0].includes('осталось 10 мин (до 08:10)'));
-  assert.ok(cases[4].split('\n')[0].includes('старт в 08:30 (через 30 мин)'));
-  assert.ok(cases[5].split('\n')[0].includes('Подогрев 65 °C'));
-  assert.equal(cases[6].split('\n')[0], '🫖 Готов, 56 °C, заварник поднят');
-  assert.ok(cases[7].includes('Расписание выключено'));
+  assert.ok(cases[0].includes('статус не получен'));
+  assert.ok(cases[1].includes('Чайник не в сети'));
+  assert.ok(cases[2].includes('нет воды'));
+  assert.ok(cases[3].includes('10 мин | до 08:10'));
+  assert.ok(cases[4].includes('30 мин | в 08:30'));
+  assert.ok(cases[5].includes('65 °C | 1ч 30м | до 09:30'));
+  assert.equal(cases[6], '🫖 Готов | 56 °C | старт 08:50');
+  assert.equal(cases[7], '🫖 Готов | 56 °C | поднят');
   assert.equal(cases[8], '🔒 Сессия закрыта');
 
-  // Target temperature shown on Line 1 without duplicating current temperature (40 °C).
+  // Target temperature shown cleanly in compact pinned bar without duplicating current temperature (40 °C).
   const activeNoRemBoilFirst = buildPinnedStatus(
     { online: true, status: 2, fault: 0, cookMode: 3, temperature: 40, leftTime: 0, waterMode: 1, soakingTemp: 95, teaBasketStatus: 0, autoKeepWarm: true, keepWarmTemp: 65, keepWarmTime: 120 },
     nextRun,
     nowMs,
     180,
   );
-  assert.equal(activeNoRemBoilFirst.split('\n')[0], '☕ Чёрный чай — нагрев до 100 °C (заварка 95 °C)');
-  assert.ok(activeNoRemBoilFirst.split('\n')[1].includes('Сейчас: 40 °C'));
+  assert.equal(activeNoRemBoilFirst, '☕ Чёрный чай | 100→95 °C');
 
   const activeNoRemDirect = buildPinnedStatus(
     { online: true, status: 2, fault: 0, cookMode: 2, temperature: 40, leftTime: 0, waterMode: 0, soakingTemp: 85, teaBasketStatus: 0, autoKeepWarm: false },
@@ -63,7 +62,7 @@ test('buildPinnedStatus produces compact Line 1 + 2-3 clean lines for all states
     nowMs,
     180,
   );
-  assert.equal(activeNoRemDirect.split('\n')[0], '🍵 Зелёный чай — нагрев до 85 °C');
+  assert.equal(activeNoRemDirect, '🍵 Зелёный чай | до 85 °C');
 
   const activeNoRemSteeping = buildPinnedStatus(
     { online: true, status: 2, fault: 0, cookMode: 3, temperature: 94, leftTime: 0, waterMode: 1, soakingTemp: 95, teaBasketStatus: 1, autoKeepWarm: true, keepWarmTemp: 65, keepWarmTime: 120 },
@@ -71,7 +70,7 @@ test('buildPinnedStatus produces compact Line 1 + 2-3 clean lines for all states
     nowMs,
     180,
   );
-  assert.equal(activeNoRemSteeping.split('\n')[0], '☕ Чёрный чай — заваривание при 95 °C');
+  assert.equal(activeNoRemSteeping, '☕ Чёрный чай | заварка 95 °C');
 
   const activeBoilOnly = buildPinnedStatus(
     { online: true, status: 2, fault: 0, cookMode: 1, temperature: 40, leftTime: 0, waterMode: 1, teaBasketStatus: 0, autoKeepWarm: false },
@@ -79,7 +78,7 @@ test('buildPinnedStatus produces compact Line 1 + 2-3 clean lines for all states
     nowMs,
     180,
   );
-  assert.equal(activeBoilOnly.split('\n')[0], '💧 Кипячение воды — нагрев до 100 °C');
+  assert.equal(activeBoilOnly, '💧 Кипячение воды | до 100 °C');
 
   const keepWarmNoRem = buildPinnedStatus(
     { online: true, status: 4, fault: 0, cookMode: 3, temperature: 40, leftTime: 0, keepWarmTemp: 65, teaBasketStatus: 0 },
@@ -87,8 +86,7 @@ test('buildPinnedStatus produces compact Line 1 + 2-3 clean lines for all states
     nowMs,
     180,
   );
-  assert.equal(keepWarmNoRem.split('\n')[0], '♨️ Подогрев до 65 °C');
-  assert.ok(keepWarmNoRem.split('\n')[1].includes('Сейчас: 40 °C'));
+  assert.equal(keepWarmNoRem, '♨️ Подогрев | до 65 °C');
 });
 
 test('syncPinnedMessages handles single unified inline pin, dedup, not modified, deleted pin recreate, and 403 isolation', async () => {
@@ -107,15 +105,18 @@ test('syncPinnedMessages handles single unified inline pin, dedup, not modified,
   const cfg = defaultScheduleConfig();
   const nowMs = Date.UTC(2026, 11, 30, 5, 0, 0);
 
-  // 1. Initial create + silent pin with 4-row INLINE keyboard (NO Reply Keyboard!).
+  // 1. Initial create: Message 1 pinned silently with NO buttons; Message 2 unpinned with 4-row INLINE keyboard!
   const first = await syncPinnedMessages('init', { snapshot: snap1, schedConfig: cfg, nowMs });
   assert.equal(first.created, 3);
   const pins = getApiCalls('pinChatMessage');
   assert.equal(pins.length, 3);
   assert.ok(pins.every((p) => p.params.disable_notification === true));
-  const pinSends = getApiCalls('sendMessage');
-  assert.ok(pinSends.every((s) => Array.isArray(s.params.reply_markup?.inline_keyboard) && s.params.reply_markup.inline_keyboard.length === 4));
-  assert.ok(pinSends.every((s) => !s.params.reply_markup?.keyboard));
+  const pinOnlySends = getApiCalls('sendMessage').filter((s) => !s.params.reply_markup);
+  const panelSends = getApiCalls('sendMessage').filter((s) => Array.isArray(s.params.reply_markup?.inline_keyboard));
+  assert.equal(pinOnlySends.length, 3);
+  assert.equal(panelSends.length, 3);
+  assert.ok(panelSends.every((s) => s.params.reply_markup.inline_keyboard.length === 4));
+  assert.ok(getApiCalls('sendMessage').every((s) => !s.params.reply_markup?.keyboard));
 
   // 2. Same state -> dedup skips all editMessageText calls.
   const beforeEdits = getApiCalls('editMessageText').length;
@@ -208,15 +209,18 @@ test('verifyPin re-pins existing message without unpinAll/delete churn, and sync
   assert.equal(getApiCalls('unpinAllChatMessages').length, unpinsBefore);
   assert.equal(getApiCalls('deleteMessage').length, delsBefore);
 
-  // User 22 submenu preserved with UPDATED Line 1!
-  const edit22 = getApiCalls('editMessageText').filter((c) => c.params.chat_id === 22).pop();
-  assert.ok(edit22.params.text.includes('осталось 7 мин'), 'Submenu Line 1 must update live');
-  assert.ok(edit22.params.text.includes('🍵 Подменю чая'), 'Submenu body must stay intact');
-  assert.deepEqual(edit22.params.reply_markup, subMarkup);
+  // User 22: pinned bar (Message 1) updated live with '7 мин'; submenu (Message 2) stays completely intact!
+  const rec22 = await kv.get(pinKey(22));
+  const barEdit22 = getApiCalls('editMessageText').filter((c) => c.params.chat_id === 22 && c.params.message_id === rec22.pinnedMessageId).pop();
+  const panelEdit22 = getApiCalls('editMessageText').filter((c) => c.params.chat_id === 22 && c.params.message_id === rec22.panelMessageId).pop();
+  assert.ok(barEdit22 && barEdit22.params.text.includes('7 мин'), 'Pinned bar must update live');
+  assert.ok(panelEdit22 && panelEdit22.params.text.includes('🍵 Подменю чая'), 'Submenu body must stay intact');
+  assert.deepEqual(panelEdit22.params.reply_markup, subMarkup);
 
-  // User 33 FSM completely untouched!
-  const edits33 = getApiCalls('editMessageText').filter((c) => c.params.chat_id === 33);
-  assert.equal(edits33.length, 1, 'FSM chat must not be overwritten by background sync');
+  // User 33: FSM prompt (Message 2) completely untouched while pinned bar updates!
+  const rec33 = await kv.get(pinKey(33));
+  const panelEdits33 = getApiCalls('editMessageText').filter((c) => c.params.chat_id === 33 && c.params.message_id === rec33.panelMessageId);
+  assert.equal(panelEdits33.length, 1, 'FSM panel must not be overwritten by background sync');
 });
 
 test('interactive sync forces editMessageText across active chats and respects ensureUser', async () => {

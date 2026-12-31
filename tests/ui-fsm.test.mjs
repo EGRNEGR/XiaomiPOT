@@ -100,10 +100,13 @@ test('single unified pinned dashboard has 4-row grid, removes Reply Keyboard onc
   const firstNoticeId = pinRec.kbNoticeMessageId;
 
   const dashSend = getApiCalls('sendMessage').find((c) => Array.isArray(c.params.reply_markup?.inline_keyboard));
+  const barSend = getApiCalls('sendMessage').find((c) => !c.params.reply_markup && c.params.disable_notification === true);
+  assert.ok(barSend, 'Compact pinned bar must be sent with NO inline buttons');
+  assert.equal(barSend.params.text, '🫖 Готов | 56 °C | старт 08:50');
   const kb = dashSend.params.reply_markup.inline_keyboard;
   assert.equal(kb.length, 4, 'Dashboard must have strictly 4 rows');
   assert.equal(kb[0][0].callback_data, 'preset:run');
-  assert.equal(kb[0][0].text, '▶️ Быстрый старт (Чёрный чай)');
+  assert.equal(kb[0][0].text, '▶️ Чёрный чай');
   assert.equal(kb[1][0].callback_data, 'kettle:reheat');
   assert.equal(kb[1][1].callback_data, 'basket:toggle');
   assert.equal(kb[1][1].text, '🫖 Опустить');

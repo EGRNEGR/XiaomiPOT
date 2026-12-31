@@ -43,11 +43,7 @@ export function buildClosedStatus() {
 }
 
 export function buildPinnedStatus(snapshot, nextRun, nowMs = Date.now(), tzOffsetMin = DEFAULT_TZ_OFFSET_MIN) {
-  const preset = defaultPreset();
-  const sched = nextRun
-    ? { tzOffsetMin, slots: [nextRun.slot] }
-    : { tzOffsetMin, slots: [] };
-  return buildDashboardView(snapshot, preset, sched, nowMs).text;
+  return buildStatusLine(snapshot, nextRun, nowMs, tzOffsetMin);
 }
 
 function contentHash(text, replyMarkup) {
@@ -133,15 +129,13 @@ export function buildDeviceDashboardForChat(snapshots, preset, schedConfig, subs
     baseView = buildDashboardView(snapshots?.kettle, preset, schedConfig, nowMs);
   }
 
-  // Strictly replace Line 1 with urgency-aware summary of THIS chat's subscribed devices only.
+  // Keep Message 1 as the compact 1-line pinned bar, Message 2 as the detailed dashboard card.
   const line1 = buildMultiStatusLine(snapshots, subs, activeTab, nextRun, nowMs, tzOffsetMin);
-  const restLines = baseView.text.split('\n').slice(1);
-  const text = restLines.length > 0 ? [line1, ...restLines].join('\n') : line1;
   const inlineKeyboard = prependDeviceTabs(baseView.reply_markup.inline_keyboard, subs, activeTab);
   return {
     activeTab,
     statusLine: line1,
-    text,
+    text: baseView.text,
     reply_markup: { inline_keyboard: inlineKeyboard },
   };
 }
@@ -155,37 +149,171 @@ async function loadAllDeviceSnapshots(overrideKettle) {
   return { kettle, vacuum, aquarium };
 }
 
-async function createAndPin(chatId, userId, text, replyMarkup, hash, meta, nowMs, oldMessageId = null, clearAllPins = false, activeFlag = true) {
+function buildRecord(chatId, userId, meta, state) {
+  return {
+    chatId,
+    userId,
+    active: state.active,
+    pinned: state.pinned,
+    replyKbRemoved: Boolean(meta.replyKbRemoved),
+    replyKbRemovedVersion: meta.replyKbRemovedVersion ?? 0,
+    kbNoticeMessageId: meta.kbNoticeMessageId ?? null,
+    commandsSynced: Boolean(meta.commandsSynced),
+    commandsVersion: meta.commandsVersion ?? 0,
+    pinnedMessageId: state.pinnedMessageId ?? null,
+    lastPinHash: state.lastPinHash ?? '',
+    panelMessageId: state.panelMessageId ?? null,
+    lastHash: state.lastHash ?? '',
+    screen: meta.screen || 'dash',
+    activeTab: meta.activeTab || 'kettle',
+    subBody: meta.subBody ?? null,
+    subMarkup: meta.subMarkup ?? null,
+    updatedAt: state.nowMs,
+  };
+}
+
+async function createAndPinBar(chatId, pinText, oldPinnedId, clearAllPins) {
   if (clearAllPins) {
-    if (activeFlag) {
+    try {
+      await api.unpinAllChatMessages({ chat_id: chatId });
+    } catch (unpinErr) {
+      if (isForbiddenChatError(unpinErr)) return { status: 'forbidden' };
+    }
+    if (oldPinnedId) {
+      await safeDeleteMessage(chatId, oldPinnedId);
+    }
+  } else if (oldPinnedId) {
+    await safeDeleteMessage(chatId, oldPinnedId);
+  }
+
+  const sent = await api.sendMessage({
+    chat_id: chatId,
+    text: pinText,
+    disable_notification: true,
+  });
+
+  let pinned = true;
+  try {
+    await api.pinChatMessage({
+      chat_id: chatId,
+      message_id: sent.message_id,
+      disable_notification: true,
+    });
+  } catch (pinErr) {
+    if (isForbiddenChatError(pinErr)) return { status: 'forbidden' };
+    pinned = false;
+    console.warn('pinChatMessage failed:', pinErr?.message || pinErr);
+  }
+
+  return { status: 'created', messageId: sent.message_id, pinned };
+}
+
+async function syncPinnedBar(chatId, rec, pinText, opts = {}) {
+  const pinHash = contentHash(pinText, null);
+  const forceRepin = Boolean(opts.forceRepin);
+  const verifyPin = Boolean(opts.verifyPin);
+
+  let needsRestorePin = Boolean(rec && rec.pinned === false);
+  if (!forceRepin && verifyPin && rec && rec.pinnedMessageId) {
+    try {
+      const chat = await api.getChat({ chat_id: chatId });
+      if (chat?.pinned_message?.message_id !== rec.pinnedMessageId) {
+        needsRestorePin = true;
+      }
+    } catch (chatErr) {
+      if (isForbiddenChatError(chatErr)) return { status: 'forbidden', pinHash };
+    }
+  }
+
+  if (!forceRepin && rec && rec.pinnedMessageId) {
+    const needEdit = rec.lastPinHash !== pinHash || Boolean(!rec.panelMessageId);
+    let editedStatus = 'unchanged';
+    if (needEdit) {
       try {
-        await api.unpinAllChatMessages({ chat_id: chatId });
-      } catch (unpinErr) {
-        if (isForbiddenChatError(unpinErr)) {
-          await kv.set(pinKey(chatId), {
-            chatId,
-            userId,
-            active: false,
-            pinned: false,
-            replyKbRemoved: Boolean(meta.replyKbRemoved),
-            replyKbRemovedVersion: meta.replyKbRemovedVersion ?? 0,
-            kbNoticeMessageId: meta.kbNoticeMessageId ?? null,
-            commandsSynced: Boolean(meta.commandsSynced),
-            commandsVersion: meta.commandsVersion ?? 0,
-            pinnedMessageId: null,
-            screen: meta.screen || 'dash',
-            subBody: meta.subBody ?? null,
-            subMarkup: meta.subMarkup ?? null,
-            lastHash: '',
-            updatedAt: nowMs,
-          });
-          return { status: 'forbidden' };
+        await api.editMessageText({
+          chat_id: chatId,
+          message_id: rec.pinnedMessageId,
+          text: pinText,
+          reply_markup: { inline_keyboard: [] },
+        });
+        editedStatus = 'edited';
+      } catch (err) {
+        if (isNotModifiedError(err)) {
+          editedStatus = 'not_modified';
+        } else if (isForbiddenChatError(err)) {
+          return { status: 'forbidden', pinHash };
+        } else if (err instanceof BotApiError && err.code === 429) {
+          return { status: 'rate_limited', retryAfter: err.parameters?.retry_after || 5, pinHash };
+        } else if (isMissingEditableMessage(err)) {
+          editedStatus = null;
+        } else {
+          return { status: 'error', message: err.message, pinHash };
         }
       }
     }
-    if (oldMessageId) {
-      await safeDeleteMessage(chatId, oldMessageId);
+
+    if (editedStatus !== null) {
+      let pinned = rec.pinned !== false;
+      if (needsRestorePin) {
+        try {
+          await api.pinChatMessage({
+            chat_id: chatId,
+            message_id: rec.pinnedMessageId,
+            disable_notification: true,
+          });
+          pinned = true;
+        } catch (pinErr) {
+          if (isMissingEditableMessage(pinErr)) {
+            const recreated = await createAndPinBar(chatId, pinText, rec.pinnedMessageId, false);
+            return { ...recreated, pinHash };
+          }
+          if (isForbiddenChatError(pinErr)) return { status: 'forbidden', pinHash };
+          pinned = false;
+          console.warn('pinChatMessage restore failed:', pinErr?.message || pinErr);
+        }
+      }
+      return { status: editedStatus, messageId: rec.pinnedMessageId, pinned, pinHash };
     }
+  }
+
+  const created = await createAndPinBar(chatId, pinText, rec?.pinnedMessageId || null, forceRepin);
+  return { ...created, pinHash };
+}
+
+async function syncPanelMessage(chatId, rec, text, replyMarkup, opts = {}) {
+  const panelHash = contentHash(text, replyMarkup);
+  const forceRecreate = Boolean(opts.forceRecreate);
+  const forceEdit = Boolean(opts.forceEdit);
+  const existingPanelId = rec?.panelMessageId || (opts.allowLegacyPinAsPanel ? rec?.pinnedMessageId : null);
+
+  if (!forceRecreate && existingPanelId) {
+    if (!forceEdit && rec?.lastHash === panelHash && rec?.screen === opts.screen) {
+      return { status: 'unchanged', messageId: existingPanelId, panelHash };
+    }
+    try {
+      await api.editMessageText({
+        chat_id: chatId,
+        message_id: existingPanelId,
+        text,
+        reply_markup: replyMarkup,
+      });
+      return { status: 'edited', messageId: existingPanelId, panelHash };
+    } catch (err) {
+      if (isNotModifiedError(err)) {
+        return { status: 'not_modified', messageId: existingPanelId, panelHash };
+      }
+      if (isForbiddenChatError(err)) return { status: 'forbidden', panelHash };
+      if (err instanceof BotApiError && err.code === 429) {
+        return { status: 'rate_limited', retryAfter: err.parameters?.retry_after || 5, panelHash };
+      }
+      if (!isMissingEditableMessage(err)) {
+        return { status: 'error', message: err.message, panelHash };
+      }
+    }
+  }
+
+  if (forceRecreate && rec?.panelMessageId) {
+    await safeDeleteMessage(chatId, rec.panelMessageId);
   }
 
   const sent = await api.sendMessage({
@@ -194,71 +322,17 @@ async function createAndPin(chatId, userId, text, replyMarkup, hash, meta, nowMs
     reply_markup: replyMarkup,
     disable_notification: true,
   });
-
-  let pinned = false;
-  if (activeFlag) {
-    pinned = true;
-    try {
-      await api.pinChatMessage({
-        chat_id: chatId,
-        message_id: sent.message_id,
-        disable_notification: true,
-      });
-    } catch (pinErr) {
-      if (isForbiddenChatError(pinErr)) {
-        await kv.set(pinKey(chatId), {
-          chatId,
-          userId,
-          active: false,
-          pinned: false,
-          replyKbRemoved: Boolean(meta.replyKbRemoved),
-          replyKbRemovedVersion: meta.replyKbRemovedVersion ?? 0,
-          kbNoticeMessageId: meta.kbNoticeMessageId ?? null,
-          commandsSynced: Boolean(meta.commandsSynced),
-          commandsVersion: meta.commandsVersion ?? 0,
-          pinnedMessageId: null,
-          screen: meta.screen || 'dash',
-          activeTab: meta.activeTab || 'kettle',
-          subBody: meta.subBody ?? null,
-          subMarkup: meta.subMarkup ?? null,
-          lastHash: '',
-          updatedAt: nowMs,
-        });
-        return { status: 'forbidden' };
-      }
-      pinned = false;
-      console.warn('pinChatMessage failed:', pinErr?.message || pinErr);
-    }
-  }
-
-  await kv.set(pinKey(chatId), {
-    chatId,
-    userId,
-    active: activeFlag,
-    pinned,
-    replyKbRemoved: Boolean(meta.replyKbRemoved),
-    replyKbRemovedVersion: meta.replyKbRemovedVersion ?? 0,
-    kbNoticeMessageId: meta.kbNoticeMessageId ?? null,
-    commandsSynced: Boolean(meta.commandsSynced),
-    commandsVersion: meta.commandsVersion ?? 0,
-    pinnedMessageId: sent.message_id,
-    screen: meta.screen || 'dash',
-    activeTab: meta.activeTab || 'kettle',
-    subBody: meta.subBody ?? null,
-    subMarkup: meta.subMarkup ?? null,
-    lastHash: hash,
-    updatedAt: nowMs,
-  });
-  return { status: 'created', messageId: sent.message_id, pinned };
+  return { status: 'created', messageId: sent.message_id, panelHash };
 }
 
-async function editOrCreatePin(chatId, userId, text, replyMarkup, hash, opts = {}) {
+async function upsertChatMessages(chatId, userId, pinText, panelText, panelMarkup, opts = {}) {
   const nowMs = opts.nowMs || Date.now();
   const key = pinKey(chatId);
   const rec = opts.existingRecord === undefined ? await kv.get(key, { consistent: true }) : opts.existingRecord;
   const forceRepin = Boolean(opts.forceRepin);
   const forceEdit = Boolean(opts.forceEdit);
   const verifyPin = Boolean(opts.verifyPin);
+  const skipPanelUpdate = Boolean(opts.skipPanelUpdate);
   const screen = opts.screen || rec?.screen || 'dash';
   const activeTab = opts.activeTab || rec?.activeTab || 'kettle';
   const subBody = opts.subBody !== undefined ? opts.subBody : (screen === 'sub' ? rec?.subBody ?? null : null);
@@ -272,142 +346,150 @@ async function editOrCreatePin(chatId, userId, text, replyMarkup, hash, opts = {
 
   const meta = { screen, activeTab, subBody, subMarkup, replyKbRemoved, replyKbRemovedVersion, kbNoticeMessageId, commandsSynced, commandsVersion };
 
-  let needsRestorePin = Boolean(rec && rec.pinned === false);
-  if (!forceRepin && verifyPin && rec && rec.pinnedMessageId) {
-    try {
-      const chat = await api.getChat({ chat_id: chatId });
-      if (chat?.pinned_message?.message_id !== rec.pinnedMessageId) {
-        needsRestorePin = true;
-      }
-    } catch (chatErr) {
-      if (isForbiddenChatError(chatErr)) {
-        await kv.set(key, { ...rec, chatId, userId, active: false, updatedAt: nowMs });
-        return { status: 'forbidden' };
-      }
-    }
-  }
-
-  if (!forceRepin && !forceEdit && !needsRestorePin && rec && rec.pinnedMessageId && rec.active === activeFlag && rec.lastHash === hash && rec.screen === screen) {
-    return { status: 'unchanged', messageId: rec.pinnedMessageId };
-  }
-
   if (!forceRepin && !forceEdit && opts.expectedUpdatedAt !== undefined) {
     const latest = await kv.get(key, { consistent: true });
     if (latest && ((latest.updatedAt || 0) > opts.expectedUpdatedAt || latest.screen !== rec?.screen)) {
-      return { status: 'unchanged', messageId: latest.pinnedMessageId };
-    }
-  }
-
-  if (!forceRepin && rec && rec.pinnedMessageId) {
-    let editedStatus = null;
-    if (forceEdit || rec.lastHash !== hash || rec.active !== activeFlag || rec.screen !== screen) {
-      try {
-        await api.editMessageText({
-          chat_id: chatId,
-          message_id: rec.pinnedMessageId,
-          text,
-          reply_markup: replyMarkup,
-        });
-        editedStatus = 'edited';
-      } catch (err) {
-        if (isNotModifiedError(err)) {
-          editedStatus = 'not_modified';
-        } else if (isForbiddenChatError(err)) {
-          await kv.set(key, { ...rec, chatId, userId, active: false, updatedAt: nowMs });
-          return { status: 'forbidden' };
-        } else if (err instanceof BotApiError && err.code === 429) {
-          return { status: 'rate_limited', retryAfter: err.parameters?.retry_after || 5 };
-        } else if (!isMissingEditableMessage(err)) {
-          return { status: 'error', message: err.message };
-        }
-      }
-    } else {
-      editedStatus = 'unchanged';
-    }
-
-    if (editedStatus !== null) {
-      let pinned = rec.pinned !== false;
-      if (needsRestorePin) {
-        try {
-          // Re-pin the EXISTING message without deleting/recreating it.
-          await api.pinChatMessage({
-            chat_id: chatId,
-            message_id: rec.pinnedMessageId,
-            disable_notification: true,
-          });
-          pinned = true;
-        } catch (pinErr) {
-          if (isMissingEditableMessage(pinErr)) {
-            return createAndPin(chatId, userId, text, replyMarkup, hash, meta, nowMs, rec.pinnedMessageId, false, activeFlag);
-          }
-          if (isForbiddenChatError(pinErr)) {
-            await kv.set(key, { ...rec, chatId, userId, active: false, updatedAt: nowMs });
-            return { status: 'forbidden' };
-          }
-          pinned = false;
-          console.warn('pinChatMessage restore failed:', pinErr?.message || pinErr);
-        }
-      }
-
-      const nextRec = {
-        chatId,
-        userId,
-        active: activeFlag,
-        pinned,
-        replyKbRemoved,
-        replyKbRemovedVersion,
-        kbNoticeMessageId,
-        commandsSynced,
-        commandsVersion,
-        pinnedMessageId: rec.pinnedMessageId,
-        screen,
-        activeTab,
-        subBody,
-        subMarkup,
-        lastHash: hash,
-        updatedAt: nowMs,
-      };
-      if (!forceRepin && !forceEdit && opts.expectedUpdatedAt !== undefined) {
-        await kv.compareAndSwap(key, rec, nextRec);
-      } else {
-        await kv.set(key, nextRec);
-      }
-      return { status: editedStatus, messageId: rec.pinnedMessageId, pinned };
+      return { status: 'unchanged', messageId: latest.panelMessageId || latest.pinnedMessageId };
     }
   }
 
   try {
-    return await createAndPin(
-      chatId,
-      userId,
-      text,
-      replyMarkup,
-      hash,
-      meta,
-      nowMs,
-      rec?.pinnedMessageId || null,
-      forceRepin,
-      activeFlag,
-    );
-  } catch (err) {
-    if (isForbiddenChatError(err)) {
-      await kv.set(key, {
-        chatId,
-        userId,
+    // Unauthorized / login prompt screens only update the interactive panel (never pin).
+    if (!activeFlag) {
+      const panelRes = await syncPanelMessage(chatId, rec, panelText, panelMarkup, {
+        forceRecreate: false,
+        forceEdit,
+        screen,
+        allowLegacyPinAsPanel: true,
+      });
+      if (panelRes.status === 'forbidden') {
+        await kv.set(key, buildRecord(chatId, userId, meta, {
+          active: false,
+          pinned: false,
+          pinnedMessageId: null,
+          lastPinHash: '',
+          panelMessageId: null,
+          lastHash: '',
+          nowMs,
+        }));
+        return { status: 'forbidden' };
+      }
+      if (panelRes.status === 'rate_limited') {
+        return { status: 'rate_limited', retryAfter: panelRes.retryAfter };
+      }
+      if (panelRes.status === 'error') {
+        return { status: 'error', message: panelRes.message };
+      }
+      const nextPinnedId = rec?.pinnedMessageId && rec.pinnedMessageId !== panelRes.messageId
+        ? rec.pinnedMessageId
+        : null;
+      await kv.set(key, buildRecord(chatId, userId, meta, {
+        active: false,
+        pinned: Boolean(nextPinnedId && rec?.pinned),
+        pinnedMessageId: nextPinnedId,
+        lastPinHash: nextPinnedId ? (rec?.lastPinHash || '') : '',
+        panelMessageId: panelRes.messageId,
+        lastHash: panelRes.panelHash,
+        nowMs,
+      }));
+      return { status: panelRes.status, messageId: panelRes.messageId, pinned: false };
+    }
+
+    // Active chat: Message 1 = compact pinned status bar (no buttons).
+    const barRes = await syncPinnedBar(chatId, rec, pinText, { forceRepin, verifyPin });
+    if (barRes.status === 'forbidden') {
+      await kv.set(key, buildRecord(chatId, userId, meta, {
         active: false,
         pinned: false,
-        replyKbRemoved,
-        replyKbRemovedVersion,
-        kbNoticeMessageId,
-        commandsSynced,
-        commandsVersion,
         pinnedMessageId: null,
-        screen,
-        subBody,
-        subMarkup,
+        lastPinHash: '',
+        panelMessageId: null,
         lastHash: '',
-        updatedAt: nowMs,
+        nowMs,
+      }));
+      return { status: 'forbidden' };
+    }
+    if (barRes.status === 'rate_limited') {
+      return { status: 'rate_limited', retryAfter: barRes.retryAfter };
+    }
+    if (barRes.status === 'error') {
+      return { status: 'error', message: barRes.message };
+    }
+
+    // Message 2 = detailed dashboard or submenu with all inline buttons (unpinned).
+    let panelRes = {
+      status: 'unchanged',
+      messageId: rec?.panelMessageId ?? null,
+      panelHash: rec?.lastHash ?? '',
+    };
+    if (!skipPanelUpdate) {
+      panelRes = await syncPanelMessage(chatId, rec, panelText, panelMarkup, {
+        forceRecreate: forceRepin,
+        forceEdit,
+        screen,
       });
+      if (panelRes.status === 'forbidden') {
+        await kv.set(key, buildRecord(chatId, userId, meta, {
+          active: false,
+          pinned: false,
+          pinnedMessageId: null,
+          lastPinHash: '',
+          panelMessageId: null,
+          lastHash: '',
+          nowMs,
+        }));
+        return { status: 'forbidden' };
+      }
+      if (panelRes.status === 'rate_limited') {
+        return { status: 'rate_limited', retryAfter: panelRes.retryAfter };
+      }
+      if (panelRes.status === 'error') {
+        return { status: 'error', message: panelRes.message };
+      }
+    }
+
+    const nextRec = buildRecord(chatId, userId, meta, {
+      active: true,
+      pinned: barRes.pinned,
+      pinnedMessageId: barRes.messageId,
+      lastPinHash: barRes.pinHash,
+      panelMessageId: panelRes.messageId,
+      lastHash: panelRes.panelHash,
+      nowMs,
+    });
+    if (!forceRepin && !forceEdit && opts.expectedUpdatedAt !== undefined) {
+      await kv.compareAndSwap(key, rec, nextRec);
+    } else {
+      await kv.set(key, nextRec);
+    }
+
+    const overallStatus =
+      barRes.status === 'created' || panelRes.status === 'created'
+        ? 'created'
+        : barRes.status === 'edited' || panelRes.status === 'edited'
+          ? 'edited'
+          : barRes.status === 'not_modified' || panelRes.status === 'not_modified'
+            ? 'not_modified'
+            : 'unchanged';
+
+    return {
+      status: overallStatus,
+      messageId: panelRes.messageId || barRes.messageId,
+      pinnedMessageId: barRes.messageId,
+      panelMessageId: panelRes.messageId,
+      pinned: barRes.pinned,
+    };
+  } catch (err) {
+    if (isForbiddenChatError(err)) {
+      await kv.set(key, buildRecord(chatId, userId, meta, {
+        active: false,
+        pinned: false,
+        pinnedMessageId: null,
+        lastPinHash: '',
+        panelMessageId: null,
+        lastHash: '',
+        nowMs,
+      }));
       return { status: 'forbidden' };
     }
     if (err instanceof BotApiError && err.code === 429) {
@@ -453,9 +535,11 @@ export async function renderChatScreen(chatId, userId, opts = {}) {
 
   const screen = opts.screen || 'dash';
   let finalText = opts.text || '';
+  let pinText = opts.pinText || '';
   let subBody = null;
   let subMarkup = null;
 
+  const activeFlag = opts.active !== undefined ? Boolean(opts.active) : true;
   let activeTab = opts.activeTab || existing?.activeTab || 'kettle';
   if (screen === 'sub' && opts.subBody !== undefined) {
     const profile = opts.userProfile || (await getUserProfile(userId));
@@ -464,14 +548,21 @@ export async function renderChatScreen(chatId, userId, opts = {}) {
     const snapshots = opts.snapshots || (await loadAllDeviceSnapshots(opts.snapshot));
     const sched = opts.schedConfig || (await getScheduleConfig());
     const nextRun = computeNextRun(sched, nowMs);
-    const statusLine = buildMultiStatusLine(snapshots, subs, activeTab, nextRun, nowMs, sched.tzOffsetMin);
+    pinText = buildMultiStatusLine(snapshots, subs, activeTab, nextRun, nowMs, sched.tzOffsetMin);
     subBody = opts.subBody;
     subMarkup = opts.replyMarkup || null;
-    finalText = composeSubmenuText(statusLine, subBody);
+    finalText = composeSubmenuText(pinText, subBody);
+  } else if (activeFlag && !pinText) {
+    const profile = opts.userProfile || (await getUserProfile(userId));
+    const subs = profile?.subscriptions || ['kettle'];
+    activeTab = resolveActiveTab(subs, activeTab);
+    const snapshots = opts.snapshots || (await loadAllDeviceSnapshots(opts.snapshot));
+    const sched = opts.schedConfig || (await getScheduleConfig());
+    const nextRun = computeNextRun(sched, nowMs);
+    pinText = buildMultiStatusLine(snapshots, subs, activeTab, nextRun, nowMs, sched.tzOffsetMin);
   }
 
-  const hash = contentHash(finalText, opts.replyMarkup);
-  return editOrCreatePin(chatId, userId, finalText, opts.replyMarkup, hash, {
+  return upsertChatMessages(chatId, userId, pinText, finalText, opts.replyMarkup, {
     existingRecord: existing,
     forceRepin: Boolean(opts.forceRepin),
     forceEdit: Boolean(opts.forceEdit),
@@ -480,7 +571,7 @@ export async function renderChatScreen(chatId, userId, opts = {}) {
     activeTab,
     subBody,
     subMarkup,
-    active: opts.active !== undefined ? Boolean(opts.active) : true,
+    active: activeFlag,
     replyKbRemoved,
     replyKbRemovedVersion,
     kbNoticeMessageId,
@@ -510,6 +601,7 @@ export async function renderDashboardOnPin(chatId, userId, snapshot, opts = {}) 
     existingRecord: existing,
     screen: 'dash',
     activeTab: view.activeTab,
+    pinText: view.statusLine,
     text: opts.banner ? `${opts.banner}\n${view.text}` : view.text,
     replyMarkup: view.reply_markup,
     snapshots,
@@ -521,8 +613,7 @@ export async function renderDashboardOnPin(chatId, userId, snapshot, opts = {}) 
 
 export async function syncSingleChatPin(chatId, userId, text, _textHash, opts = {}) {
   const replyMarkup = opts.replyMarkup || undefined;
-  const hash = contentHash(text, replyMarkup);
-  return editOrCreatePin(chatId, userId, text, replyMarkup, hash, {
+  return upsertChatMessages(chatId, userId, opts.pinText || text.split('\n')[0], text, replyMarkup, {
     existingRecord: opts.existingRecord,
     forceRepin: opts.forceRepin,
     forceEdit: opts.forceEdit,
@@ -595,27 +686,32 @@ export async function syncPinnedMessages(reason = 'manual', opts = {}) {
       }
       const verifyPin = Boolean(opts.verifyChatId && String(opts.verifyChatId) === String(user.chatId));
 
-      // Never disrupt a user currently typing inside an active (non-expired) FSM prompt.
-      const fsmFresh = Boolean(rec?.updatedAt && nowMs - rec.updatedAt < FSM_TTL_SECONDS * 1000);
-      if (!forceRepin && rec && rec.screen === 'fsm' && fsmFresh) {
-        return Promise.resolve({ status: 'unchanged' });
-      }
-
       const subs = Array.isArray(user.subscriptions) && user.subscriptions.length > 0
         ? user.subscriptions
         : ['kettle'];
       const activeTab = resolveActiveTab(subs, rec?.activeTab);
       const userStatusLine = buildMultiStatusLine(snapshots, subs, activeTab, nextRun, nowMs, schedConfig.tzOffsetMin);
 
-      // Preserve open submenu: refresh ONLY Line 1 status text while keeping submenu body & buttons.
-      if (!forceRepin && rec && rec.screen === 'sub' && rec.subBody && rec.subMarkup) {
-        const subText = composeSubmenuText(userStatusLine, rec.subBody);
-        const subHash = contentHash(subText, rec.subMarkup);
-        return editOrCreatePin(user.chatId, user.userId, subText, rec.subMarkup, subHash, {
+      // Preserve open submenu or active FSM prompt: update ONLY the pinned top bar (Message 1)!
+      const fsmFresh = Boolean(rec?.updatedAt && nowMs - rec.updatedAt < FSM_TTL_SECONDS * 1000);
+      if (!forceRepin && rec && rec.screen === 'fsm' && fsmFresh) {
+        return upsertChatMessages(user.chatId, user.userId, userStatusLine, '', null, {
           existingRecord: rec,
           expectedUpdatedAt: interactive ? undefined : (rec?.updatedAt || 0),
           verifyPin,
-          forceEdit: interactive,
+          skipPanelUpdate: true,
+          screen: 'fsm',
+          activeTab,
+          nowMs,
+        });
+      }
+
+      if (!forceRepin && rec && rec.screen === 'sub' && rec.subBody && rec.subMarkup) {
+        return upsertChatMessages(user.chatId, user.userId, userStatusLine, rec.subBody, rec.subMarkup, {
+          existingRecord: rec,
+          expectedUpdatedAt: interactive ? undefined : (rec?.updatedAt || 0),
+          verifyPin,
+          skipPanelUpdate: true,
           screen: 'sub',
           activeTab,
           subBody: rec.subBody,
@@ -625,8 +721,7 @@ export async function syncPinnedMessages(reason = 'manual', opts = {}) {
       }
 
       const userDash = buildDeviceDashboardForChat(snapshots, preset, schedConfig, subs, activeTab, nowMs, aqSchedConfig);
-      const userDashHash = contentHash(userDash.text, userDash.reply_markup);
-      return editOrCreatePin(user.chatId, user.userId, userDash.text, userDash.reply_markup, userDashHash, {
+      return upsertChatMessages(user.chatId, user.userId, userDash.statusLine, userDash.text, userDash.reply_markup, {
         existingRecord: rec,
         expectedUpdatedAt: interactive ? undefined : (rec?.updatedAt || 0),
         forceRepin,
@@ -684,6 +779,10 @@ export async function closeChatPin(chatId, userId = null, nowMs = Date.now(), op
   const closed = buildClosedView();
   const hash = contentHash(closed.text, closed.reply_markup);
 
+  if (rec && rec.panelMessageId && rec.panelMessageId !== rec.pinnedMessageId) {
+    await safeDeleteMessage(chatId, rec.panelMessageId);
+  }
+
   if (rec && rec.pinnedMessageId) {
     try {
       await api.editMessageText({
@@ -714,6 +813,8 @@ export async function closeChatPin(chatId, userId = null, nowMs = Date.now(), op
     commandsSynced: Boolean(rec?.commandsSynced),
     commandsVersion: rec?.commandsVersion ?? 0,
     pinnedMessageId: rec?.pinnedMessageId ?? null,
+    lastPinHash: '',
+    panelMessageId: null,
     screen: 'dash',
     activeTab: rec?.activeTab || 'kettle',
     subBody: null,
