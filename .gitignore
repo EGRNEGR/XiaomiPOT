@@ -1,0 +1,8 @@
+.tgcloud/
+.env
+.env*
+node_modules/
+xiaomi_secrets*.json
+!xiaomi_secrets.example.json
+.venv_extract/
+*.secret.txt
