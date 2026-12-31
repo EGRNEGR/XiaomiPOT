@@ -20,7 +20,11 @@ import {
   buildVacuumStatusLine,
 } from '../tgcloud/lib/ui.js';
 
-test('Aquarium bitmask extraction and confirmed bit 16 decoding (0, 8, 16, 17, 32-bit)', () => {
+test('Aquarium bitmask extraction and confirmed bits 1 & 16 decoding (0, 8, 16, 17, 25, 32-bit)', () => {
+  assert.deepEqual(AQUARIUM_EXCEPTION_BITS[1], {
+    title: 'Свет горит слишком долго',
+    hint: 'рекомендуется выключить, чтобы не росли водоросли',
+  });
   assert.deepEqual(AQUARIUM_EXCEPTION_BITS[16], {
     title: 'Фильтр просрочен',
     hint: 'замените фильтрующий элемент',
@@ -36,11 +40,19 @@ test('Aquarium bitmask extraction and confirmed bit 16 decoding (0, 8, 16, 17, 3
   const only16 = formatAquariumExceptionLines(16, { filterPct: 0 });
   assert.deepEqual(only16, ['⚠️ Фильтр просрочен — замените фильтрующий элемент']);
 
-  // Mask 17 = 16 + 1: known warning first, supplementary unknown bit second, no redundant filter hint.
+  // Mask 17 = 1 + 16: both confirmed warnings, ZERO unknown/fallback lines.
   const pair17 = formatAquariumExceptionLines(17, { filterPct: 0 });
   assert.deepEqual(pair17, [
+    '⚠️ Свет горит слишком долго — рекомендуется выключить, чтобы не росли водоросли',
     '⚠️ Фильтр просрочен — замените фильтрующий элемент',
-    'ℹ️ Доп. предупреждение (бит 1)',
+  ]);
+
+  // Mixed known + unknown (17 | 8 = 25): known warnings first, supplementary unknown bit last.
+  const mixed25 = formatAquariumExceptionLines(25, { filterPct: 0 });
+  assert.deepEqual(mixed25, [
+    '⚠️ Свет горит слишком долго — рекомендуется выключить, чтобы не росли водоросли',
+    '⚠️ Фильтр просрочен — замените фильтрующий элемент',
+    'ℹ️ Доп. предупреждение (бит 8)',
   ]);
 
   // Purely unknown bit 8 with filterPct=0 gets contextual filter hint.
@@ -54,8 +66,8 @@ test('Aquarium bitmask extraction and confirmed bit 16 decoding (0, 8, 16, 17, 3
   assert.deepEqual(unknown8Ok, ['⚠️ Предупреждение Mi Home (бит 8)']);
 
   // Multiple purely unknown bits.
-  const unknownMulti = formatAquariumExceptionLines(1 | 8, { filterPct: 50 });
-  assert.deepEqual(unknownMulti, ['⚠️ Предупреждения Mi Home (биты 1, 8)']);
+  const unknownMulti = formatAquariumExceptionLines(2 | 8, { filterPct: 50 });
+  assert.deepEqual(unknownMulti, ['⚠️ Предупреждения Mi Home (биты 2, 8)']);
 });
 
 test('Extensible aquarium dictionary override works without global mutation', () => {
@@ -166,28 +178,28 @@ test('Aquarium per-bit anti-spam deduplication tracks individual bits accurately
   assert.equal(s2.events.length, 0);
   assert.equal(s2.nextState.lastExceptionMask, 16);
 
-  // 16 -> 17 (ONLY bit 1 re-appeared) -> alerts ONLY bit 1 (NOT bit 16 / filter expired).
+  // 16 -> 17 (ONLY bit 1 re-appeared) -> alerts ONLY about prolonged lighting (NOT filter expired, NO filter hint).
   const s3 = diffAquariumEvents(s2.nextState.lastSnapshot, baseSnap(17, 0), s2.nextState, 4000);
   assert.equal(s3.events.length, 1);
   assert.equal(s3.events[0].kind, 'aq_exception');
-  assert.ok(s3.events[0].text.includes('бит 1'));
+  assert.ok(s3.events[0].text.includes('Свет горит слишком долго'));
   assert.ok(!s3.events[0].text.includes('Фильтр просрочен'));
-  assert.ok(s3.events[0].text.includes('Возможно связано с истёкшим фильтром (0%).'));
+  assert.ok(!s3.events[0].text.includes('истёкшим фильтром'));
 
   // 17 -> 25 (17 | 8) -> alerts ONLY bit 8.
   const s4 = diffAquariumEvents(s3.nextState.lastSnapshot, baseSnap(25, 0), s3.nextState, 5000);
   assert.equal(s4.events.length, 1);
   assert.ok(s4.events[0].text.includes('бит 8'));
   assert.ok(!s4.events[0].text.includes('Фильтр просрочен'));
-  assert.ok(!s4.events[0].text.includes('бит 1'));
+  assert.ok(!s4.events[0].text.includes('Свет горит слишком долго'));
 
-  // 25 -> 0 -> 17 -> alerts both known bit 16 and supplementary bit 1.
+  // 25 -> 0 -> 17 -> alerts both confirmed warnings (light + filter).
   const s5 = diffAquariumEvents(s4.nextState.lastSnapshot, baseSnap(0, 50), s4.nextState, 6000);
   assert.equal(s5.events.length, 0);
   const s6 = diffAquariumEvents(s5.nextState.lastSnapshot, baseSnap(17, 50), s5.nextState, 7000);
   assert.equal(s6.events.length, 1);
+  assert.ok(s6.events[0].text.includes('Свет горит слишком долго'));
   assert.ok(s6.events[0].text.includes('Фильтр просрочен'));
-  assert.ok(s6.events[0].text.includes('бит 1'));
   assert.ok(!s6.events[0].text.includes('истёкшим фильтром'));
 });
 
@@ -218,9 +230,10 @@ test('Mobile tab and aquarium dashboard buttons are compact and free of middle d
   });
 
   assert.ok(!aqView.text.includes('\u00b7'));
+  assert.ok(aqView.text.includes('⚠️ Свет горит слишком долго — рекомендуется выключить, чтобы не росли водоросли'));
   assert.ok(aqView.text.includes('⚠️ Фильтр просрочен — замените фильтрующий элемент'));
-  assert.ok(aqView.text.includes('ℹ️ Доп. предупреждение (бит 1)'));
   assert.ok(!aqView.text.includes('Предупреждение Mi Home (код 17)'));
+  assert.ok(!aqView.text.includes('бит 1'));
 
   const row1 = aqView.reply_markup.inline_keyboard[0].map((b) => b.text);
   const row4 = aqView.reply_markup.inline_keyboard[3].map((b) => b.text);

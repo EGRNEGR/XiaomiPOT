@@ -103,9 +103,12 @@ export const TEMP_STATUS_MAP = {
 };
 
 // Extensible dictionary for exception-card bitmask (SIID 12 / PIID 1, uint32).
-// Bit 16 confirmed via Mi Home card on xiaomi.fishbowl.m200 ("滤材过期" / filter expired).
+// Both bits confirmed via Mi Home on xiaomi.fishbowl.m200:
+//   1  -> "灯照时间过长" (light on too long)
+//   16 -> "滤材过期" (filter expired)
 // Additional bits can be added as they are confirmed.
 export const AQUARIUM_EXCEPTION_BITS = {
+  1: { title: 'Свет горит слишком долго', hint: 'рекомендуется выключить, чтобы не росли водоросли' },
   16: { title: 'Фильтр просрочен', hint: 'замените фильтрующий элемент' },
 };
 
